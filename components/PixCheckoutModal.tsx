@@ -9,10 +9,10 @@ import {
   Star 
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { supabase } from '../lib/supabase';
+import { supabase, getAuthHeaders } from '../lib/supabase';
 
 // Controle visual para Produção - quando true, esconde botões/mensagens de simulação/debug
-const isProduction = true;
+const isProduction = import.meta.env.PROD;
 
 // Helper for dynamic formatting: CPF / CNPJ 
 const formatCpfCnpj = (value: string) => {
@@ -121,7 +121,7 @@ export const PixCheckoutModal: React.FC<PixCheckoutModalProps> = ({ isOpen, onCl
     if (pollingActive && paymentId && isOpen) {
       intervalId = setInterval(async () => {
         try {
-          const response = await fetch(`/api/asaas/check-payment/${paymentId}`);
+          const response = await fetch(`/api/asaas/check-payment/${paymentId}`, { headers: await getAuthHeaders() });
           if (!response.ok) {
             const errorText = await response.text();
             console.error('Erro de validação:', errorText);
@@ -133,18 +133,11 @@ export const PixCheckoutModal: React.FC<PixCheckoutModalProps> = ({ isOpen, onCl
             setPollingActive(false);
             clearInterval(intervalId);
             
-            // Ativa 30 dias de acesso no Supabase
-            const { error } = await supabase
-              .from('profiles')
-              .update({ 
-                subscription_status: 'active',
-                subscription_expiry: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
-              })
-              .eq('id', profile!.id);
-
-            if (error) throw error;
+            // A ativação da assinatura é feita pelo webhook do Asaas no
+            // servidor. Aqui só mostramos o sucesso; pode levar alguns
+            // instantes para o acesso ser liberado.
             
-            addToast('Pagamento confirmado com sucesso!', 'success');
+            addToast('Pagamento confirmado! A ativação pode levar alguns instantes.', 'success');
             setPaymentStep('success');
             
             setTimeout(() => {
@@ -195,7 +188,7 @@ export const PixCheckoutModal: React.FC<PixCheckoutModalProps> = ({ isOpen, onCl
       
       const response = await fetch('/api/asaas/create-pix', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           name: profile.store_name || 'Assinante Vendeei',
           email: profile.email,
@@ -244,7 +237,21 @@ export const PixCheckoutModal: React.FC<PixCheckoutModalProps> = ({ isOpen, onCl
     setTimeout(() => setCopied(false), 2000);
   };
 
+  // "Enviar comprovante" NÃO ativa a assinatura: a confirmação é automática
+  // via webhook do Asaas. Aqui só garantimos que o polling está rodando.
+  const handleSendReceipt = () => {
+    if (!pixFoiCopiadoRef.current && !pixCopiado) {
+      setAvisoPix('Atenção: Você precisa clicar em "Copiar Chave Pix" antes de enviar o comprovante.');
+      addToast('Você precisa copiar a chave Pix antes de continuar.', 'warning');
+      return;
+    }
+    setAvisoPix('');
+    setPollingActive(true);
+    addToast('Comprovante recebido! Aguardando a confirmação automática do pagamento...', 'info');
+  };
+
   const handleSimulatePaymentApproval = async () => {
+    if (!import.meta.env.DEV) return;
     if (!pixFoiCopiadoRef.current && !pixCopiado) {
       setAvisoPix('Atenção: Você precisa clicar em "Copiar Chave Pix" antes de enviar o comprovante.');
       addToast('Você precisa copiar a chave Pix antes de continuar.', 'warning');
@@ -444,7 +451,7 @@ export const PixCheckoutModal: React.FC<PixCheckoutModalProps> = ({ isOpen, onCl
 
               <div className="space-y-1.5 pt-2 border-t border-slate-100">
                 <button 
-                  onClick={handleSimulatePaymentApproval}
+                  onClick={handleSendReceipt}
                   disabled={!pixFoiCopiadoRef.current && !pixCopiado}
                   className={`w-full py-3.5 rounded-xl font-bold flex items-center justify-center gap-2 transition-all duration-200 ${
                     (pixFoiCopiadoRef.current || pixCopiado) 

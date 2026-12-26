@@ -1,5 +1,6 @@
 import React, { useRef, useState, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
+import { getAuthHeaders } from '../lib/supabase';
 import { 
   Download, 
   Upload, 
@@ -43,7 +44,7 @@ export const Settings: React.FC = () => {
       if (!profile?.id) return;
       setLoadingPayments(true);
       try {
-        const response = await fetch(`/api/asaas/payments/${profile.id}`);
+        const response = await fetch(`/api/asaas/payments/${profile.id}`, { headers: await getAuthHeaders() });
         if (response.ok) {
           const data = await response.json();
           if (data.success) {
@@ -227,7 +228,7 @@ export const Settings: React.FC = () => {
                   if (!profile?.id) return;
                   setLoadingPayments(true);
                   try {
-                    const r = await fetch(`/api/asaas/payments/${profile.id}`);
+                    const r = await fetch(`/api/asaas/payments/${profile.id}`, { headers: await getAuthHeaders() });
                     if (r.ok) {
                       const d = await r.json();
                       if (d.success) setPayments(d.payments || []);

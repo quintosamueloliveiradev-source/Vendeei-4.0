@@ -18,3 +18,15 @@ export const supabase = createClient(
     }
   }
 );
+
+/**
+ * Headers com o JWT da sessão atual, para as rotas autenticadas da API
+ * (/api/asaas/*). Sem sessão, retorna só o Content-Type e a API responde 401.
+ */
+export async function getAuthHeaders(): Promise<Record<string, string>> {
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  return token
+    ? { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+    : { 'Content-Type': 'application/json' };
+}

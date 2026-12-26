@@ -1,4 +1,5 @@
 import express from 'express';
+import { timingSafeEqual } from 'crypto';
 import { createClient } from '@supabase/supabase-js';
 
 const app = express();
@@ -13,13 +14,65 @@ const supabaseClient = supabaseUrl && supabaseKey ? createClient(supabaseUrl, su
 }) : null;
 
 
+// Base da API do Asaas: sandbox por padrão; produção via ASAAS_API_URL
+// (ex.: https://api.asaas.com/v3). Nunca hardcode a URL nos endpoints.
+const ASAAS_API_URL = (process.env.ASAAS_API_URL || 'https://sandbox.asaas.com/api/v3').replace(/\/$/, '');
+
+const asaasHeaders = (apiKey: string) => ({
+  'Content-Type': 'application/json',
+  'access_token': apiKey
+});
+
+async function fetchAsaasPayment(paymentId: string, apiKey: string) {
+  const response = await fetch(`${ASAAS_API_URL}/payments/${encodeURIComponent(paymentId)}`, {
+    method: 'GET',
+    headers: asaasHeaders(apiKey)
+  });
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`Impossível verificar pagamento na API do Asaas (${response.status}): ${errText}`);
+  }
+  return response.json();
+}
+
+// Autenticação: exige o JWT de sessão do Supabase (Authorization: Bearer ...)
+// e expõe o usuário validado em req.authUser. Sem isso, qualquer pessoa na
+// internet poderia usar as rotas que operam com a service-role key.
+async function requireAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
+  try {
+    if (!supabaseClient) {
+      return res.status(500).json({ success: false, message: 'Cliente Supabase não inicializado no servidor.' });
+    }
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    if (!token) {
+      return res.status(401).json({ success: false, message: 'Não autenticado.' });
+    }
+    const { data, error } = await supabaseClient.auth.getUser(token);
+    if (error || !data?.user) {
+      return res.status(401).json({ success: false, message: 'Sessão inválida ou expirada.' });
+    }
+    (req as any).authUser = data.user;
+    return next();
+  } catch (err) {
+    console.error('Erro de autenticação:', err);
+    return res.status(401).json({ success: false, message: 'Não autenticado.' });
+  }
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const ba = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ba.length === bb.length && timingSafeEqual(ba, bb);
+}
+
 // Rota de Health Check
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', serverTime: new Date().toISOString() });
 });
 
 // Proxy da API do Asaas Sandbox com tratamento refinado de erros
-app.post('/api/asaas/create-pix', async (req, res) => {
+app.post('/api/asaas/create-pix', requireAuth, async (req, res) => {
   try {
     const { name, email, cpfCnpj, userId } = req.body;
     const apiKey = process.env.ASAAS_API_KEY;
@@ -31,6 +84,15 @@ app.post('/api/asaas/create-pix', async (req, res) => {
         error: 'Chave de API do Asaas (ASAAS_API_KEY) não encontrada pelo servidor. Por favor, adicione-a como variável de ambiente (.env).',
         message: 'Chave de API do Asaas (ASAAS_API_KEY) não encontrada pelo servidor. Por favor, adicione-a como variável de ambiente (.env).'
       });
+    }
+
+    // O usuário só pode gerar cobrança para si mesmo
+    const authUser = (req as any).authUser;
+    if (userId && userId !== authUser.id) {
+      return res.status(403).json({ success: false, message: 'userId não corresponde ao usuário autenticado.' });
+    }
+    if (email && authUser.email && email.toLowerCase() !== authUser.email.toLowerCase()) {
+      return res.status(403).json({ success: false, message: 'E-mail não corresponde ao usuário autenticado.' });
     }
 
     if (!name || !email || !userId) {
@@ -48,7 +110,7 @@ app.post('/api/asaas/create-pix', async (req, res) => {
 
     console.log(`Buscando se cliente com email ${email} ou CPF ${cleanCpfCnpj} já existe no Asaas...`);
     // 1. Verificar se o cliente já existe para evitar duplicidades
-    const searchUrl = `https://sandbox.asaas.com/api/v3/customers?email=${encodeURIComponent(email)}`;
+    const searchUrl = `${ASAAS_API_URL}/customers?email=${encodeURIComponent(email)}`;
     const searchResponse = await fetch(searchUrl, { method: 'GET', headers });
     
     if (!searchResponse.ok) {
@@ -65,7 +127,7 @@ app.post('/api/asaas/create-pix', async (req, res) => {
     } else {
       // Se não encontrar, cria um novo
       console.log(`Cliente não encontrado. Criando novo cliente no Asaas...`);
-      const createCustResponse = await fetch('https://sandbox.asaas.com/api/v3/customers', {
+      const createCustResponse = await fetch(`${ASAAS_API_URL}/customers`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -107,7 +169,7 @@ app.post('/api/asaas/create-pix', async (req, res) => {
     tomorrow.setDate(tomorrow.getDate() + 1);
     const dueDate = tomorrow.toISOString().split('T')[0];
 
-    const paymentResponse = await fetch('https://sandbox.asaas.com/api/v3/payments', {
+    const paymentResponse = await fetch(`${ASAAS_API_URL}/payments`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -132,7 +194,7 @@ app.post('/api/asaas/create-pix', async (req, res) => {
 
     // 3. Obter QR Code Pix e Copia e Cola Payload
     console.log(`Buscando QR Code Pix para o pagamento ${paymentId}...`);
-    const qrCodeResponse = await fetch(`https://sandbox.asaas.com/api/v3/payments/${paymentId}/pixQrCode`, {
+    const qrCodeResponse = await fetch(`${ASAAS_API_URL}/payments/${paymentId}/pixQrCode`, {
       method: 'GET',
       headers
     });
@@ -165,18 +227,10 @@ app.post('/api/asaas/create-pix', async (req, res) => {
 });
 
 // Polling de pagamento com tratamento refinado de erros
-app.get('/api/asaas/check-payment/:paymentId', async (req, res) => {
+app.get('/api/asaas/check-payment/:paymentId', requireAuth, async (req, res) => {
   try {
-    const { paymentId } = req.params;
+    const paymentId = String(req.params.paymentId);
     const apiKey = process.env.ASAAS_API_KEY;
-
-    if (paymentId.startsWith('sim_pay_')) {
-      return res.json({
-        success: true,
-        simulated: true,
-        status: 'CONFIRMED'
-      });
-    }
 
     if (!apiKey || apiKey.trim() === '') {
       return res.status(400).json({ 
@@ -186,19 +240,12 @@ app.get('/api/asaas/check-payment/:paymentId', async (req, res) => {
       });
     }
 
-    const response = await fetch(`https://sandbox.asaas.com/api/v3/payments/${paymentId}`, {
-      method: 'GET',
-      headers: {
-        'access_token': apiKey
-      }
-    });
+    const data = await fetchAsaasPayment(paymentId, apiKey);
 
-    if (!response.ok) {
-      const errText = await response.text();
-      throw new Error(`Impossível verificar pagamento na API do Asaas (${response.status}): ${errText}`);
+    // Só o dono da cobrança pode consultar o status dela
+    if (data.externalReference !== (req as any).authUser.id) {
+      return res.status(403).json({ success: false, message: 'Pagamento não pertence ao usuário autenticado.' });
     }
-
-    const data = await response.json();
     return res.json({
       success: true,
       simulated: false,
@@ -216,9 +263,9 @@ app.get('/api/asaas/check-payment/:paymentId', async (req, res) => {
 });
 
 // Listar histórico de pagamentos do cliente Asaas ou usuário ID do Supabase
-app.get('/api/asaas/payments/:customerId', async (req, res) => {
+app.get('/api/asaas/payments/:customerId', requireAuth, async (req, res) => {
   try {
-    let { customerId } = req.params;
+    let customerId = String(req.params.customerId);
     const apiKey = process.env.ASAAS_API_KEY;
 
     if (!apiKey || apiKey.trim() === '') {
@@ -238,6 +285,18 @@ app.get('/api/asaas/payments/:customerId', async (req, res) => {
       'access_token': apiKey
     };
 
+    // Só o próprio usuário pode listar suas cobranças: o parâmetro precisa
+    // ser o id dele ou o asaas_customer_id gravado no perfil dele.
+    const authUser = (req as any).authUser;
+    if (customerId !== authUser.id) {
+      const { data: ownProfile } = supabaseClient
+        ? await supabaseClient.from('profiles').select('asaas_customer_id').eq('id', authUser.id).maybeSingle()
+        : { data: null };
+      if (!ownProfile?.asaas_customer_id || customerId !== ownProfile.asaas_customer_id) {
+        return res.status(403).json({ success: false, message: 'Sem permissão para listar cobranças de outro usuário.' });
+      }
+    }
+
     // Se não for um ID do Asaas (que começa com cus_), vamos obter do Supabase ou buscar no Asaas
     if (!customerId.startsWith('cus_')) {
       let resolvedCustomerId = '';
@@ -252,7 +311,7 @@ app.get('/api/asaas/payments/:customerId', async (req, res) => {
           resolvedCustomerId = profile.asaas_customer_id;
         } else if (profile?.email) {
           // Busca no Asaas pelo e-mail
-          const searchUrl = `https://sandbox.asaas.com/api/v3/customers?email=${encodeURIComponent(profile.email)}`;
+          const searchUrl = `${ASAAS_API_URL}/customers?email=${encodeURIComponent(profile.email)}`;
           const searchResponse = await fetch(searchUrl, { method: 'GET', headers });
           if (searchResponse.ok) {
             const searchData = await searchResponse.json();
@@ -275,7 +334,7 @@ app.get('/api/asaas/payments/:customerId', async (req, res) => {
       return res.json({ success: true, payments: [] });
     }
 
-    const response = await fetch(`https://sandbox.asaas.com/api/v3/payments?customer=${customerId}`, {
+    const response = await fetch(`${ASAAS_API_URL}/payments?customer=${customerId}`, {
       method: 'GET',
       headers
     });
@@ -314,10 +373,15 @@ app.get('/api/asaas/payments/:customerId', async (req, res) => {
   }
 });
 
-// Novo Endpoint: Salvar pedidos de clientes do catálogo (Público) de forma segura burlar RLS
+// Novo Endpoint: Salvar pedidos de clientes do catálogo (Público).
+// Público por natureza (vitrine), então NADA que vem do navegador é
+// confiável: preço, custo, nome e regra do Pix são relidos do banco, e o
+// estoque só baixa com update condicional.
 app.post('/api/catalog/order', async (req: express.Request, res: express.Response) => {
+  const decremented: { id: string; quantity: number }[] = [];
+  let createdOrderId: string | null = null;
   try {
-    const { storeId, cart, name, customerName, customerLastName, customerCpf, customerPhone, customerEmail, paymentMethod, pixSettings, randomCents } = req.body;
+    const { storeId, cart, name, customerName, customerLastName, customerCpf, customerPhone, customerEmail, paymentMethod, randomCents } = req.body;
 
     if (!supabaseClient) {
       return res.status(500).json({
@@ -326,32 +390,89 @@ app.post('/api/catalog/order', async (req: express.Request, res: express.Respons
       });
     }
 
-    if (!storeId || !cart || cart.length === 0) {
+    if (!storeId || typeof storeId !== 'string' || !Array.isArray(cart) || cart.length === 0 || cart.length > 100) {
       return res.status(400).json({
         success: false,
         message: 'Parâmetros storeId e cart são obrigatórios.'
       });
     }
+    if (!['pix', 'cash', 'card'].includes(paymentMethod)) {
+      return res.status(400).json({ success: false, message: 'Forma de pagamento inválida.' });
+    }
 
-    // Calcular totais
-    const total = cart.reduce((sum: number, p: any) => sum + (p.price * p.quantity), 0);
+    // Normaliza o carrinho: só id + quantidade inteira válida, somando duplicados
+    const qtyById = new Map<string, number>();
+    for (const item of cart) {
+      const id = typeof item?.id === 'string' ? item.id : '';
+      const quantity = Number(item?.quantity);
+      if (!id || !Number.isInteger(quantity) || quantity < 1 || quantity > 100) {
+        return res.status(400).json({ success: false, message: 'Item do carrinho inválido.' });
+      }
+      qtyById.set(id, (qtyById.get(id) || 0) + quantity);
+    }
+    for (const quantity of qtyById.values()) {
+      if (quantity > 100) {
+        return res.status(400).json({ success: false, message: 'Quantidade por produto acima do limite.' });
+      }
+    }
+
+    // Configurações reais da loja (aberto/fechado e regra do Pix) vêm do banco
+    const { data: settingsRow } = await supabaseClient
+      .from('app_settings')
+      .select('value, catalog_open')
+      .eq('key', 'catalog_settings_' + storeId)
+      .maybeSingle();
+    if (settingsRow && settingsRow.catalog_open === false) {
+      return res.status(400).json({ success: false, message: 'Catálogo fechado no momento.' });
+    }
+    const pixRule = settingsRow?.value?.pix_rule || 'valor_real';
+
+    // Produtos reais da loja — preço/custo/nome/estoque do banco, nunca do cliente
+    const productIds = [...qtyById.keys()];
+    const { data: dbProducts, error: productsError } = await supabaseClient
+      .from('products')
+      .select('id, name, price, cost_price, stock')
+      .eq('user_id', storeId)
+      .in('id', productIds);
+    if (productsError) throw productsError;
+    const productById = new Map((dbProducts || []).map((p: any) => [String(p.id), p]));
+    for (const [id, quantity] of qtyById) {
+      const product = productById.get(id);
+      if (!product) {
+        return res.status(400).json({ success: false, message: 'Produto não encontrado nesta loja.' });
+      }
+      if (Number(product.stock) < quantity) {
+        return res.status(400).json({ success: false, message: `Estoque insuficiente para ${product.name}.` });
+      }
+    }
+
+    const lines = [...qtyById.entries()].map(([id, quantity]) => {
+      const product = productById.get(id);
+      return {
+        id,
+        quantity,
+        name: product.name,
+        price: Number(product.price) || 0,
+        costPrice: Number(product.cost_price) || 0,
+        stock: Number(product.stock) || 0
+      };
+    });
+
+    // Calcular totais a partir do banco. Os centavos aleatórios do Pix são
+    // limitados a R$ 0,20 (faixa que a vitrine gera) e a regra é a da loja.
+    const total = lines.reduce((sum, p) => sum + p.price * p.quantity, 0);
     let finalTotalWithCents = total;
     if (paymentMethod === 'pix') {
-      const cents = Number(randomCents) || 0;
-      if (pixSettings?.rule === 'pix_identified') {
+      const cents = Math.min(0.20, Math.max(0, Number(randomCents) || 0));
+      if (pixRule === 'pix_identified') {
         finalTotalWithCents = total + cents;
-      } else if (pixSettings?.rule === 'pix_promotional') {
+      } else if (pixRule === 'pix_promotional') {
         finalTotalWithCents = Math.max(0, total - cents);
       }
     }
-    // Formatar com 2 casas decimais
     finalTotalWithCents = Number(finalTotalWithCents.toFixed(2));
 
-    const costTotal = cart.reduce((sum: number, item: any) => {
-      const itemCost = Number(item.costPrice || item.cost_price) || 0;
-      return sum + (itemCost * item.quantity);
-    }, 0);
-
+    const costTotal = lines.reduce((sum, item) => sum + item.costPrice * item.quantity, 0);
     const profitValue = Number((finalTotalWithCents - costTotal).toFixed(2));
     const profit = isNaN(profitValue) ? 0 : profitValue;
 
@@ -366,111 +487,125 @@ app.post('/api/catalog/order', async (req: express.Request, res: express.Respons
     let customerIdFoundOrCreated: string | null = null;
 
     // 0. Salvar ou atualizar cliente na tabela 'customers' (Prevenção de Duplicidade)
-    if (storeId) {
-      try {
-        const cleanDigits = (str?: string) => (str || '').replace(/\D/g, '');
-        const cleanEmailStr = (customerEmail || '').trim().toLowerCase();
-        const cleanPhoneStr = (customerPhone || '').trim();
-        const cleanPhoneDigits = cleanDigits(customerPhone);
-        const cleanCpfDigits = cleanDigits(customerCpf);
+    try {
+      const cleanDigits = (str?: string) => (str || '').replace(/\D/g, '');
+      const cleanEmailStr = (customerEmail || '').trim().toLowerCase();
+      const cleanPhoneStr = (customerPhone || '').trim();
+      const cleanPhoneDigits = cleanDigits(customerPhone);
+      const cleanCpfDigits = cleanDigits(customerCpf);
 
-        // Buscar todos os clientes existentes do lojista
-        const { data: existingStoreCustomers } = await supabaseClient
-          .from('customers')
-          .select('*')
-          .eq('user_id', storeId);
+      // Buscar todos os clientes existentes do lojista
+      const { data: existingStoreCustomers } = await supabaseClient
+        .from('customers')
+        .select('*')
+        .eq('user_id', storeId);
 
-        let existingCust: any = null;
+      let existingCust: any = null;
 
-        if (existingStoreCustomers && existingStoreCustomers.length > 0) {
-          existingCust = existingStoreCustomers.find((c: any) => {
-            const cPhoneDigits = cleanDigits(c.phone);
-            const cCpfDigits = cleanDigits(c.cpf);
-            const cEmailLower = (c.email || '').trim().toLowerCase();
+      if (existingStoreCustomers && existingStoreCustomers.length > 0) {
+        existingCust = existingStoreCustomers.find((c: any) => {
+          const cPhoneDigits = cleanDigits(c.phone);
+          const cCpfDigits = cleanDigits(c.cpf);
+          const cEmailLower = (c.email || '').trim().toLowerCase();
 
-            const matchPhone = cleanPhoneDigits.length >= 8 && cPhoneDigits.length >= 8 && cleanPhoneDigits === cPhoneDigits;
-            const matchEmail = cleanEmailStr.length > 0 && cEmailLower.length > 0 && cleanEmailStr === cEmailLower;
-            const matchCpf = cleanCpfDigits.length >= 11 && cCpfDigits.length >= 11 && cleanCpfDigits === cCpfDigits;
+          const matchPhone = cleanPhoneDigits.length >= 8 && cPhoneDigits.length >= 8 && cleanPhoneDigits === cPhoneDigits;
+          const matchEmail = cleanEmailStr.length > 0 && cEmailLower.length > 0 && cleanEmailStr === cEmailLower;
+          const matchCpf = cleanCpfDigits.length >= 11 && cCpfDigits.length >= 11 && cleanCpfDigits === cCpfDigits;
 
-            return matchPhone || matchEmail || matchCpf;
+          return matchPhone || matchEmail || matchCpf;
+        });
+      }
+
+      if (existingCust) {
+        const cPhoneDigits = cleanDigits(existingCust.phone);
+        const cCpfDigits = cleanDigits(existingCust.cpf);
+        const cEmailLower = (existingCust.email || '').trim().toLowerCase();
+
+        const phoneMatches = cleanPhoneDigits.length >= 8 && cPhoneDigits.length >= 8 && cleanPhoneDigits === cPhoneDigits;
+
+        if (!phoneMatches) {
+          let mensAviso = "Dados de contato já cadastrados em nossa base.";
+          if (cleanCpfDigits.length >= 11 && cCpfDigits === cleanCpfDigits) {
+            mensAviso = "Este CPF já está cadastrado no sistema.";
+          } else if (cleanEmailStr.length > 0 && cEmailLower === cleanEmailStr) {
+            mensAviso = "Este E-mail já está sendo utilizado por outro cliente.";
+          } else if (cleanPhoneDigits.length >= 8 && cPhoneDigits === cleanPhoneDigits) {
+            mensAviso = "Este WhatsApp/Telefone já está cadastrado em nossa base.";
+          }
+
+          console.log(`[Catálogo] Bloqueado backend: ${mensAviso} para ${finalCustomerName}`);
+          return res.status(400).json({
+            message: mensAviso
           });
         }
 
-        if (existingCust) {
-          const cPhoneDigits = cleanDigits(existingCust.phone);
-          const cCpfDigits = cleanDigits(existingCust.cpf);
-          const cEmailLower = (existingCust.email || '').trim().toLowerCase();
+        saleCustomerName = (existingCust.name || finalCustomerName).toUpperCase();
+        customerIdFoundOrCreated = existingCust.id;
 
-          const phoneMatches = cleanPhoneDigits.length >= 8 && cPhoneDigits.length >= 8 && cleanPhoneDigits === cPhoneDigits;
+        await supabaseClient
+          .from('customers')
+          .update({
+            phone: cleanPhoneStr || existingCust.phone || undefined,
+            cpf: customerCpf || existingCust.cpf || undefined,
+            email: customerEmail || existingCust.email || undefined,
+          })
+          .eq('id', existingCust.id);
+      } else {
+        const { data: newCustData, error: newCustErr } = await supabaseClient
+          .from('customers')
+          .insert([{
+            user_id: storeId,
+            name: finalCustomerName.toUpperCase(),
+            last_name: customerLastName || '',
+            phone: cleanPhoneStr || '',
+            cpf: customerCpf || '',
+            email: customerEmail || '',
+            total_spent: 0
+          }])
+          .select('id')
+          .single();
 
-          if (!phoneMatches) {
-            let mensAviso = "Dados de contato já cadastrados em nossa base.";
-            if (cleanCpfDigits.length >= 11 && cCpfDigits === cleanCpfDigits) {
-              mensAviso = "Este CPF já está cadastrado no sistema.";
-            } else if (cleanEmailStr.length > 0 && cEmailLower === cleanEmailStr) {
-              mensAviso = "Este E-mail já está sendo utilizado por outro cliente.";
-            } else if (cleanPhoneDigits.length >= 8 && cPhoneDigits === cleanPhoneDigits) {
-              mensAviso = "Este WhatsApp/Telefone já está cadastrado em nossa base.";
-            }
-
-            console.log(`[Catálogo] Bloqueado backend: ${mensAviso} para ${finalCustomerName}`);
-            return res.status(400).json({
-              message: mensAviso
-            });
-          }
-
-          saleCustomerName = (existingCust.name || finalCustomerName).toUpperCase();
-          customerIdFoundOrCreated = existingCust.id;
-
-          console.log(`[Catálogo] Cliente existente identificado (ID: ${existingCust.id}, Nome em banco: ${existingCust.name}). Atualizando dados de contato se fornecidos...`);
-          await supabaseClient
-            .from('customers')
-            .update({
-              phone: cleanPhoneStr || existingCust.phone || undefined,
-              cpf: customerCpf || existingCust.cpf || undefined,
-              email: customerEmail || existingCust.email || undefined,
-            })
-            .eq('id', existingCust.id);
-        } else {
-          console.log(`[Catálogo] Novo cliente identificado. Cadastrando na tabela customers...`);
-          const { data: newCustData, error: newCustErr } = await supabaseClient
-            .from('customers')
-            .insert([{
-              user_id: storeId,
-              name: finalCustomerName.toUpperCase(),
-              last_name: customerLastName || '',
-              phone: cleanPhoneStr || '',
-              cpf: customerCpf || '',
-              email: customerEmail || '',
-              total_spent: 0
-            }])
-            .select('id')
-            .single();
-
-          if (!newCustErr && newCustData) {
-            customerIdFoundOrCreated = newCustData.id;
-          }
+        if (!newCustErr && newCustData) {
+          customerIdFoundOrCreated = newCustData.id;
         }
-      } catch (custErr) {
-        console.error('Erro ao salvar/atualizar cliente na base customers:', custErr);
       }
+    } catch (custErr) {
+      console.error('Erro ao salvar/atualizar cliente na base customers:', custErr);
     }
 
-    // 1. Criar a venda no banco usando bypass do RLS (Service Role)
-    const { data: saleData, error: saleError } = await supabaseClient
+    // 1. Baixar estoque com update condicional (só baixa se ainda houver
+    // estoque suficiente e o produto for desta loja). Se qualquer item
+    // falhar, devolve o que já baixou e não cria a venda.
+    for (const line of lines) {
+      const { data: updated, error: stockError } = await supabaseClient
+        .from('products')
+        .update({ stock: line.stock - line.quantity })
+        .eq('id', line.id)
+        .eq('user_id', storeId)
+        .eq('stock', line.stock)
+        .gte('stock', line.quantity)
+        .select('id');
+      if (stockError || !updated || updated.length === 0) {
+        throw new Error(`Estoque insuficiente ou alterado para ${line.name}. Tente novamente.`);
+      }
+      decremented.push({ id: line.id, quantity: line.quantity });
+    }
+
+    // 2. Criar a venda no banco usando bypass do RLS (Service Role)
+    const { error: saleError } = await supabaseClient
       .from('sales')
       .insert([{
         id: orderId,
         user_id: storeId,
         customer_id: customerIdFoundOrCreated,
-        subtotal: total,
+        subtotal: Number(total.toFixed(2)),
         total: finalTotalWithCents,
         discount: 0,
         surcharge: 0,
         profit,
         customer_name: saleCustomerName,
         payment_method: paymentMethod,
-        payment_option_type: paymentMethod === 'pix' ? (pixSettings?.rule || 'valor_real') : null,
+        payment_option_type: paymentMethod === 'pix' ? pixRule : null,
         status: paymentMethod === 'pix' ? 'awaiting_payment' : 'completed',
         timestamp: new Date().toISOString(),
         expires_at: expiresAt
@@ -482,16 +617,17 @@ app.post('/api/catalog/order', async (req: express.Request, res: express.Respons
       console.error('Erro ao salvar venda no Supabase (Catalog API):', saleError);
       throw saleError;
     }
+    createdOrderId = orderId;
 
-    // 2. Criar itens da venda
-    const saleItems = cart.map((item: any) => ({
+    // 3. Criar itens da venda com os valores do banco
+    const saleItems = lines.map((item) => ({
       user_id: storeId,
       sale_id: orderId,
       product_id: item.id,
       name: item.name,
       quantity: item.quantity,
       price_at_sale: item.price,
-      cost_price_at_sale: item.costPrice || item.cost_price || 0
+      cost_price_at_sale: item.costPrice
     }));
 
     const { error: itemsError } = await supabaseClient
@@ -503,15 +639,6 @@ app.post('/api/catalog/order', async (req: express.Request, res: express.Respons
       throw itemsError;
     }
 
-    // 3. Baixar estoque
-    for (const item of cart) {
-      const { data: pData } = await supabaseClient.from('products').select('stock').eq('id', item.id).single();
-      if (pData) {
-        const newStock = Math.max(0, pData.stock - item.quantity);
-        await supabaseClient.from('products').update({ stock: newStock }).eq('id', item.id);
-      }
-    }
-
     return res.json({
       success: true,
       orderId,
@@ -519,6 +646,27 @@ app.post('/api/catalog/order', async (req: express.Request, res: express.Respons
     });
 
   } catch (error: any) {
+    // Rollback: apaga a venda/itens criados e devolve o estoque baixado
+    if (supabaseClient) {
+      try {
+        if (createdOrderId) {
+          await supabaseClient.from('sale_items').delete().eq('sale_id', createdOrderId);
+          await supabaseClient.from('sales').delete().eq('id', createdOrderId);
+        }
+        for (const item of decremented) {
+          const { data: pData } = await supabaseClient
+            .from('products').select('stock').eq('id', item.id).single();
+          if (pData) {
+            await supabaseClient
+              .from('products')
+              .update({ stock: Number(pData.stock) + item.quantity })
+              .eq('id', item.id);
+          }
+        }
+      } catch (rollbackErr) {
+        console.error('Erro no rollback do pedido do catálogo:', rollbackErr);
+      }
+    }
     console.error('Erro ao criar pedido do catálogo no servidor:', error);
     return res.status(500).json({
       success: false,
@@ -527,7 +675,10 @@ app.post('/api/catalog/order', async (req: express.Request, res: express.Respons
   }
 });
 
-// Cancelar pedido e devolver estoque
+// Cancelar pedido e devolver estoque.
+// Só cancela pedido DESTA loja ainda aguardando pagamento, uma única vez:
+// a transição de status é condicional, então cancelar duas vezes não
+// devolve estoque em dobro.
 app.post('/api/catalog/cancel-order', async (req: express.Request, res: express.Response) => {
   try {
     const { orderId, storeId } = req.body;
@@ -539,52 +690,70 @@ app.post('/api/catalog/cancel-order', async (req: express.Request, res: express.
       });
     }
 
-    if (!orderId) {
+    if (!orderId || !storeId) {
       return res.status(400).json({
         success: false,
-        message: 'Parâmetro orderId é obrigatório.'
+        message: 'Parâmetros orderId e storeId são obrigatórios.'
       });
     }
 
-    console.log(`Iniciando cancelamento do pedido #${orderId} para restaurar estoque...`);
+    // Transição atômica: só cancela se for da loja e estiver aguardando pagamento
+    const { data: canceled, error: cancelError } = await supabaseClient
+      .from('sales')
+      .update({ status: 'canceled' })
+      .eq('id', orderId)
+      .eq('user_id', storeId)
+      .eq('status', 'awaiting_payment')
+      .select('id');
 
-    // 1. Buscar os itens da venda para saber a quantidade e o produto para devolver ao estoque
+    if (cancelError) throw cancelError;
+    if (!canceled || canceled.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Pedido não encontrado, já cancelado ou não está aguardando pagamento.'
+      });
+    }
+
+    // Devolve o estoque dos itens (só roda na transição válida acima)
     const { data: items, error: itemsError } = await supabaseClient
       .from('sale_items')
       .select('product_id, quantity')
-      .eq('sale_id', orderId);
+      .eq('sale_id', orderId)
+      .eq('user_id', storeId);
 
     if (itemsError) {
       console.error('Erro ao buscar itens da venda para cancelamento:', itemsError);
     } else if (items && items.length > 0) {
-      // 2. Devolver estoque
       for (const item of items) {
         if (item.product_id) {
           const { data: pData } = await supabaseClient
             .from('products')
             .select('stock')
             .eq('id', item.product_id)
+            .eq('user_id', storeId)
             .single();
           if (pData) {
-            const newStock = pData.stock + item.quantity;
+            const newStock = Number(pData.stock) + Number(item.quantity);
             await supabaseClient
               .from('products')
               .update({ stock: newStock })
-              .eq('id', item.product_id);
-            console.log(`Estoque do produto ${item.product_id} atualizado de ${pData.stock} para ${newStock}`);
+              .eq('id', item.product_id)
+              .eq('user_id', storeId);
           }
         }
       }
     }
 
-    // 3. Deletar a venda (faria CASCADE delete em sale_items)
+    // Remove a venda cancelada (CASCADE remove os itens)
     const { error: deleteError } = await supabaseClient
       .from('sales')
       .delete()
-      .eq('id', orderId);
+      .eq('id', orderId)
+      .eq('user_id', storeId)
+      .eq('status', 'canceled');
 
     if (deleteError) {
-      console.error('Erro ao deletar venda:', deleteError);
+      console.error('Erro ao deletar venda cancelada:', deleteError);
       throw deleteError;
     }
 
@@ -602,48 +771,79 @@ app.post('/api/catalog/cancel-order', async (req: express.Request, res: express.
   }
 });
 
-// Webhook
+// Webhook do Asaas.
+// Defesa em duas camadas: (1) token do webhook no header
+// 'asaas-access-token' (configurar ASAAS_WEBHOOK_TOKEN aqui e o mesmo
+// valor no painel do Asaas); (2) antes de ativar, busca o pagamento na
+// API do Asaas e confirma status + externalReference — nunca confia só
+// no corpo da requisição.
 app.post('/api/asaas/webhook', async (req, res) => {
   try {
+    const webhookToken = process.env.ASAAS_WEBHOOK_TOKEN;
+    if (webhookToken) {
+      const received = String(req.headers['asaas-access-token'] || '');
+      if (!safeEqual(received, webhookToken)) {
+        console.warn('Webhook do Asaas rejeitado: token inválido.');
+        return res.status(401).json({ success: false, error: 'Token do webhook inválido.' });
+      }
+    } else if (process.env.NODE_ENV === 'production') {
+      console.error('ASAAS_WEBHOOK_TOKEN não configurado em produção. Webhook rejeitado.');
+      return res.status(500).json({ success: false, error: 'Webhook não configurado no servidor.' });
+    } else {
+      console.warn('AVISO: ASAAS_WEBHOOK_TOKEN não configurado; aceitando webhook sem token apenas fora de produção.');
+    }
+
     const event = req.body;
-    console.log('Webhook do Asaas recebido:', JSON.stringify(event));
+    console.log('Webhook do Asaas recebido:', event?.event, event?.payment?.id);
 
     if (event && (event.event === 'PAYMENT_CONFIRMED' || event.event === 'PAYMENT_RECEIVED')) {
       const paymentData = event.payment;
-      if (!paymentData) {
-        console.warn('paymentData ausente no corpo do webhook.');
-        return res.status(400).json({ success: false, error: 'paymentData ausente.' });
+      if (!paymentData?.id) {
+        console.warn('payment.id ausente no corpo do webhook.');
+        return res.status(400).json({ success: false, error: 'payment.id ausente.' });
       }
 
-      const userId = paymentData.externalReference;
-      if (userId) {
-        console.log(`Reconciliando pagamento do usuário ${userId}. Atualizando no banco...`);
-        if (supabaseClient) {
-          const expiryDate = new Date();
-          expiryDate.setDate(expiryDate.getDate() + 30);
-          const ISOExpiry = expiryDate.toISOString();
-
-          const { data, error } = await supabaseClient
-            .from('profiles')
-            .update({ 
-              subscription_status: 'active',
-              subscription_expiry: ISOExpiry,
-              expires_at: ISOExpiry
-            })
-            .eq('id', userId);
-
-          if (error) {
-            console.error(`Erro ao atualizar perfil do usuário ${userId} por webhook:`, error);
-            throw error;
-          }
-
-          console.log(`Sucesso na ativação do usuário: ${userId}.`);
-        } else {
-          console.warn('supabaseClient não pôde ser inicializado no backend. Chaves do Supabase ausentes.');
-        }
-      } else {
-        console.warn('externalReference (userId) não encontrado no evento de pagamento do Asaas.');
+      const apiKey = process.env.ASAAS_API_KEY;
+      if (!apiKey || apiKey.trim() === '') {
+        console.error('ASAAS_API_KEY ausente; não é possível verificar o pagamento do webhook.');
+        return res.status(500).json({ success: false, error: 'Gateway não configurado no servidor.' });
       }
+      if (!supabaseClient) {
+        console.error('supabaseClient não inicializado no backend. Chaves do Supabase ausentes.');
+        return res.status(500).json({ success: false, error: 'Banco não configurado no servidor.' });
+      }
+
+      // Confirma na fonte: status real e dono real do pagamento
+      const verified = await fetchAsaasPayment(String(paymentData.id), apiKey);
+      if (verified.status !== 'CONFIRMED' && verified.status !== 'RECEIVED') {
+        console.warn(`Webhook ignorado: pagamento ${paymentData.id} está ${verified.status}, não confirmado.`);
+        return res.status(200).json({ received: true, ignored: true });
+      }
+      const userId = verified.externalReference;
+      if (!userId) {
+        console.warn('externalReference (userId) não encontrado no pagamento verificado.');
+        return res.status(200).json({ received: true, ignored: true });
+      }
+
+      const expiryDate = new Date();
+      expiryDate.setDate(expiryDate.getDate() + 30);
+      const ISOExpiry = expiryDate.toISOString();
+
+      const { error } = await supabaseClient
+        .from('profiles')
+        .update({
+          subscription_status: 'active',
+          subscription_expiry: ISOExpiry,
+          expires_at: ISOExpiry
+        })
+        .eq('id', userId);
+
+      if (error) {
+        console.error(`Erro ao atualizar perfil do usuário ${userId} por webhook:`, error);
+        throw error;
+      }
+
+      console.log(`Sucesso na ativação do usuário: ${userId}.`);
     }
     return res.status(200).json({ received: true });
   } catch (error: any) {
