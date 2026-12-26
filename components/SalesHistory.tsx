@@ -52,19 +52,25 @@ export const SalesHistory: React.FC = () => {
     }
   };
 
-  const handleCancelSale = (e: React.FormEvent) => {
+  const handleCancelSale = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!saleToCancel) return;
     setError('');
     if (isDefaultPassword) {
-      if (password.length < 4) { setError('Mínimo 4 caracteres.'); return; }
+      // Primeira configuração: cria a senha admin (hash no servidor) e já
+      // estorna usando a senha recém-criada, no mesmo fluxo.
+      if (password.length < 6) { setError('Mínimo 6 caracteres.'); return; }
       if (password !== confirmPassword) { setError('Senhas não conferem.'); return; }
-      if (cancelSale(saleToCancel, 'admin').success) {
-        updateAdminPassword('admin', password);
-        closeModals();
-      } else setError('Erro ao estornar.');
+      if (!(await updateAdminPassword('', password))) {
+        setError('Erro ao criar a senha administrativa.');
+        return;
+      }
+      const result = await cancelSale(saleToCancel, password);
+      if (result.success) closeModals();
+      else setError(result.message || 'Erro ao estornar.');
     } else {
-      if (cancelSale(saleToCancel, password).success) closeModals();
+      const result = await cancelSale(saleToCancel, password);
+      if (result.success) closeModals();
       else setError('Senha incorreta.');
     }
   };
@@ -334,7 +340,7 @@ export const SalesHistory: React.FC = () => {
             <form onSubmit={handleCancelSale} className="p-8 space-y-6">
               <div className="p-4 bg-slate-50 rounded-2xl border border-slate-100 text-body-md font-body-md text-slate-600 leading-relaxed font-semibold">
                 {isDefaultPassword 
-                  ? "Como este é seu primeiro estorno, você precisa criar sua senha administrativa personalizada para prosseguir com segurança." 
+                  ? "Você ainda não configurou sua senha administrativa. Crie uma senha (mínimo 6 caracteres) para prosseguir com o estorno." 
                   : <>Você está removendo <span className="font-debug-mono text-debug-mono font-bold">R$ {sales.find(s=>s.id===saleToCancel)?.total.toFixed(2)}</span> do faturamento. O estoque dos itens do pedido <span className="font-debug-mono text-debug-mono font-bold">#{saleToCancel}</span> será devolvido.</>
                 }
               </div>

@@ -2,7 +2,7 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { Product, Sale, CartItem, Profile, Customer } from '../types';
 import { INITIAL_PRODUCTS } from '../constants';
-import { supabase } from '../lib/supabase';
+import { supabase, getAuthHeaders } from '../lib/supabase';
 import { User } from '@supabase/supabase-js';
 import { playOrderEnteredSound, playOrderCanceledSound } from '../services/audioService';
 
@@ -37,6 +37,8 @@ interface StoreContextType {
   updateSaleStatus: (saleId: string, status: Sale['status']) => Promise<boolean>;
   resetSystem: (password: string) => Promise<boolean>;
   updateAdminPassword: (currentPw: string, newPw: string) => Promise<boolean>;
+  verifyAdminPassword: (password: string) => Promise<boolean>;
+  importData: (data: any, password: string) => Promise<boolean>;
   exportSalesToCSV: () => void;
   signOut: () => Promise<void>;
   checkSubscription: () => boolean;
@@ -53,17 +55,69 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const [sales, setSales] = useState<Sale[]>([]);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [adminPassword, setAdminPassword] = useState<string>('admin');
+  // Senha admin: no modo real ela vive só no servidor (hash scrypt) e aqui
+  // guardamos apenas se já foi configurada. No modo demo, senha local.
+  const [demoAdminPassword, setDemoAdminPassword] = useState<string>(
+    () => localStorage.getItem('vendeei_demo_admin_password') || 'admin'
+  );
+  const [adminPasswordConfigured, setAdminPasswordConfigured] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [isDemoMode, setIsDemoMode] = useState<boolean>(() => sessionStorage.getItem('vendeei_demo_mode') === 'true');
 
   const [allTimeStats, setAllTimeStats] = useState({ revenue: 0, salesCount: 0, totalProfit: 0 });
 
-  const isDefaultPassword = adminPassword === 'admin';
+  // "Senha padrão" agora significa: ainda não configurou a senha admin.
+  // Enquanto o status não carrega (null), não força o fluxo de criação.
+  const isDefaultPassword = isDemoMode
+    ? demoAdminPassword === 'admin'
+    : adminPasswordConfigured === false;
 
   const enterDemoMode = () => {
     sessionStorage.setItem('vendeei_demo_mode', 'true');
     setIsDemoMode(true);
+  };
+
+  // Busca no servidor se o usuário já configurou a senha administrativa
+  useEffect(() => {
+    if (isDemoMode || !user?.id) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const response = await fetch('/api/admin-password/status', {
+          headers: await getAuthHeaders()
+        });
+        if (!response.ok) throw new Error(`status ${response.status}`);
+        const data = await response.json();
+        if (!cancelled) setAdminPasswordConfigured(!!data.configured);
+      } catch (err) {
+        console.error('Erro ao consultar status da senha admin:', err);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [user?.id, isDemoMode]);
+
+  // Verifica a senha admin: demo = comparação local; real = API (hash no servidor)
+  const verifyAdminPassword = async (password: string): Promise<boolean> => {
+    if (isDemoMode) return password === demoAdminPassword;
+    try {
+      const response = await fetch('/api/admin-password/verify', {
+        method: 'POST',
+        headers: await getAuthHeaders(),
+        body: JSON.stringify({ password })
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        if (data?.message) addToast(data.message, 'error');
+        return false;
+      }
+      const data = await response.json();
+      if (typeof data.configured === 'boolean') setAdminPasswordConfigured(data.configured);
+      return !!data.valid;
+    } catch (err) {
+      console.error('Erro ao verificar senha admin:', err);
+      addToast('Erro ao verificar a senha administrativa', 'error');
+      return false;
+    }
   };
 
   const fetchProducts = async () => {
@@ -775,7 +829,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const cancelSale = async (saleId: string, password: string) => {
     if (isDemoMode) {
-      if (password !== adminPassword) {
+      if (!(await verifyAdminPassword(password))) {
         addToast('Senha administrativa incorreta', 'error');
         return { success: false, message: 'Senha incorreta.' };
       }
@@ -810,7 +864,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
 
     if (!user) return { success: false, message: 'Usuário não autenticado.' };
-    if (password !== adminPassword) {
+    if (!(await verifyAdminPassword(password))) {
       addToast('Senha administrativa incorreta', 'error');
       return { success: false, message: 'Senha incorreta.' };
     }
@@ -963,33 +1017,46 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const updateAdminPassword = async (currentPw: string, newPw: string) => {
-    if (currentPw === adminPassword) {
-      if (isDemoMode) {
-        setAdminPassword(newPw);
-        addToast('Senha alterada (Modo Demo)', 'success');
-        return true;
-      }
-      try {
-        const { error } = await supabase
-          .from('app_settings')
-          .upsert({ key: 'admin_password', value: newPw });
-        
-        if (error) throw error;
-        
-        setAdminPassword(newPw);
-        addToast('Senha alterada', 'success');
-        return true;
-      } catch (err) {
-        addToast('Erro ao salvar nova senha', 'error');
-        console.error(err);
+    if (newPw.length < 6) {
+      addToast('A nova senha deve ter no mínimo 6 caracteres', 'error');
+      return false;
+    }
+    if (isDemoMode) {
+      // Demo: senha só local, nunca vai para a API. Na primeira configuração
+      // (ainda 'admin'), aceita sem exigir a atual, como no fluxo real.
+      if (demoAdminPassword !== 'admin' && currentPw !== demoAdminPassword) return false;
+      setDemoAdminPassword(newPw);
+      localStorage.setItem('vendeei_demo_admin_password', newPw);
+      addToast('Senha alterada (Modo Demo)', 'success');
+      return true;
+    }
+    try {
+      const response = await fetch('/api/admin-password/set', {
+        method: 'POST',
+        headers: await getAuthHeaders(),
+        body: JSON.stringify({
+          // Na primeira configuração não há senha atual para conferir
+          currentPassword: adminPasswordConfigured ? currentPw : undefined,
+          newPassword: newPw
+        })
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data?.success) {
+        if (data?.message) addToast(data.message, 'error');
         return false;
       }
+      setAdminPasswordConfigured(true);
+      addToast('Senha administrativa salva', 'success');
+      return true;
+    } catch (err) {
+      console.error('Erro ao salvar senha admin:', err);
+      addToast('Erro ao salvar nova senha', 'error');
+      return false;
     }
-    return false;
   };
 
   const resetSystem = async (password: string) => {
-    if (password !== adminPassword) return false;
+    if (!(await verifyAdminPassword(password))) return false;
     if (isDemoMode) {
       setProducts(INITIAL_PRODUCTS);
       setSales([]);
@@ -1024,9 +1091,16 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       user, profile, products, sales, cart, allTimeStats, isDefaultPassword, loading, toasts,
       addToast, removeToast, addProduct, updateProduct, deleteProduct,
       addToCart, removeFromCart, updateCartQuantity, clearCart,
-      completeSale, cancelSale, clearSalesHistory: async (pw) => { 
+      clearSalesHistory: async (pw) => {
+        if (isDemoMode) {
+          if (!(await verifyAdminPassword(pw))) return false;
+          setSales([]);
+          localStorage.setItem('vendeei_demo_sales', JSON.stringify([]));
+          setAllTimeStats(prev => ({ ...prev, revenue: 0, salesCount: 0, totalProfit: 0 }));
+          return true;
+        }
         if (!user) return false;
-        if (pw === adminPassword) { 
+        if (await verifyAdminPassword(pw)) {
           await supabase.from('sale_items').delete().eq('user_id', user.id);
           await supabase.from('sales').delete().eq('user_id', user.id);
           setSales([]); 
@@ -1038,7 +1112,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       signOut, checkSubscription,
       updateSaleStatus,
       importData: async (data: any, password: string) => {
-        if (password !== adminPassword) return false;
+        if (!(await verifyAdminPassword(password))) return false;
         if (!user) return false;
         try {
           setLoading(true);
@@ -1107,7 +1181,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           setLoading(false);
         }
       },
-      resetSystem, updateAdminPassword, exportSalesToCSV,
+      resetSystem, updateAdminPassword, verifyAdminPassword, exportSalesToCSV,
       isDemoMode, enterDemoMode
     }}>
       {children}

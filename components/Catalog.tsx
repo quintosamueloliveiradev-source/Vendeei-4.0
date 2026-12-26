@@ -49,6 +49,7 @@ export const Catalog: React.FC = () => {
   const [checkoutStep, setCheckoutStep] = useState<'cart' | 'pix_instructions'>('cart');
   const [stepCheckout, setStepCheckout] = useState<'phone_check' | 'complete_form' | 'ready_to_buy'>('phone_check');
   const [isExistingCustomer, setIsExistingCustomer] = useState(false);
+  const [recognizedFirstName, setRecognizedFirstName] = useState('');
   const [isCheckingPhone, setIsCheckingPhone] = useState(false);
   const [avisoTelefone, setAvisoTelefone] = useState('');
   const [copied, setCopied] = useState(false);
@@ -64,6 +65,7 @@ export const Catalog: React.FC = () => {
     setCustomerEmail('');
     setStepCheckout('phone_check');
     setIsExistingCustomer(false);
+    setRecognizedFirstName('');
     setAvisoTelefone('');
     setPixCopiado(false);
     pixFoiCopiadoRef.current = false;
@@ -74,30 +76,27 @@ export const Catalog: React.FC = () => {
 
   const checkCustomerByPhone = async (phoneToVerify: string) => {
     const cleanDigits = phoneToVerify.replace(/\D/g, '');
-    if (!cleanDigits || cleanDigits.length < 8) return;
+    if (!cleanDigits || cleanDigits.length < 8 || !storeId) return;
 
     setIsCheckingPhone(true);
     try {
-      let query = supabase.from('customers').select('*');
-      if (storeId) {
-        query = query.eq('user_id', storeId);
-      }
-      const { data: clientes, error } = await query;
-      if (error) throw error;
-
-      const clienteEncontrado = clientes?.find((c: any) => {
-        const cPhone = (c.phone || '').replace(/\D/g, '');
-        return cPhone.length >= 8 && (cPhone === cleanDigits || cPhone.endsWith(cleanDigits) || cleanDigits.endsWith(cPhone));
+      // Busca no servidor: o navegador não baixa mais a base de clientes
+      // da loja. A resposta traz só se achou e o primeiro nome.
+      const response = await fetch('/api/catalog/customer-lookup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ storeId, phone: phoneToVerify })
       });
+      const data = await response.json().catch(() => null);
 
-      if (clienteEncontrado) {
-        setCustomerName(clienteEncontrado.name || '');
-        setCustomerLastName(clienteEncontrado.last_name || '');
-        setCustomerEmail(clienteEncontrado.email || '');
-        setCustomerCpf(clienteEncontrado.cpf || '');
+      if (response.ok && data?.found) {
+        // Saúda pelo primeiro nome, mas NÃO pré-preenche e-mail/CPF:
+        // o cliente confirma os próprios dados no formulário.
+        setRecognizedFirstName(data.firstName || '');
         setIsExistingCustomer(true);
         setStepCheckout('ready_to_buy');
       } else {
+        setRecognizedFirstName('');
         setIsExistingCustomer(false);
         setStepCheckout('complete_form');
       }
@@ -136,6 +135,7 @@ export const Catalog: React.FC = () => {
     } else {
       setStepCheckout('phone_check');
       setIsExistingCustomer(false);
+      setRecognizedFirstName('');
     }
   };
 
@@ -307,66 +307,9 @@ export const Catalog: React.FC = () => {
     const fullName = `${customerName} ${customerLastName}`.trim();
 
     try {
-      // Pré-validação do cliente no Supabase antes do envio
-      const cleanPhoneDigits = customerPhone.replace(/\D/g, '');
-      const cleanEmailLower = customerEmail.trim().toLowerCase();
-      const cleanCpfDigits = customerCpf.replace(/\D/g, '');
-
-      if (cleanPhoneDigits || cleanEmailLower || cleanCpfDigits) {
-        const { data: existingCustomers } = await supabase
-          .from('customers')
-          .select('*')
-          .eq('user_id', storeId);
-
-        if (existingCustomers && existingCustomers.length > 0) {
-          const matchingCust = existingCustomers.find((c: any) => {
-            const cPhoneDigits = (c.phone || '').replace(/\D/g, '');
-            const cCpfDigits = (c.cpf || '').replace(/\D/g, '');
-            const cEmailLower = (c.email || '').trim().toLowerCase();
-
-            const matchPhone = cleanPhoneDigits.length >= 8 && cPhoneDigits.length >= 8 && cleanPhoneDigits === cPhoneDigits;
-            const matchEmail = cleanEmailLower.length > 0 && cEmailLower.length > 0 && cleanEmailLower === cEmailLower;
-            const matchCpf = cleanCpfDigits.length >= 11 && cCpfDigits.length >= 11 && cleanCpfDigits === cCpfDigits;
-
-            return matchPhone || matchEmail || matchCpf;
-          });
-
-          if (matchingCust) {
-            const cPhoneDigits = (matchingCust.phone || '').replace(/\D/g, '');
-            const cCpfDigits = (matchingCust.cpf || '').replace(/\D/g, '');
-            const cEmailLower = (matchingCust.email || '').trim().toLowerCase();
-
-            const phoneMatches = cleanPhoneDigits.length >= 8 && cPhoneDigits.length >= 8 && cleanPhoneDigits === cPhoneDigits;
-
-            if (!phoneMatches || stepCheckout === 'complete_form') {
-              const newDupErrors = { cpf: false, phone: false, email: false };
-              const newErrorMsgs = { cpf: '', phone: '', email: '' };
-              let avisoMsg = '';
-
-              if (cleanPhoneDigits.length >= 8 && cPhoneDigits === cleanPhoneDigits) {
-                newDupErrors.phone = true;
-                newErrorMsgs.phone = `Este WhatsApp/Telefone já está cadastrado em nossa base.`;
-                avisoMsg = 'Este WhatsApp/Telefone já está cadastrado em nossa base.';
-              } else if (cleanCpfDigits.length >= 11 && cCpfDigits === cleanCpfDigits) {
-                newDupErrors.cpf = true;
-                newErrorMsgs.cpf = `Este CPF já está cadastrado no sistema.`;
-                avisoMsg = 'Este CPF já está cadastrado no sistema.';
-              } else if (cleanEmailLower.length > 0 && cEmailLower === cleanEmailLower) {
-                newDupErrors.email = true;
-                newErrorMsgs.email = `Este E-mail já está sendo utilizado por outro cliente.`;
-                avisoMsg = 'Este E-mail já está sendo utilizado por outro cliente.';
-              }
-
-              setAvisoTelefone(avisoMsg);
-              setDuplicateErrors(newDupErrors);
-              setErrorMessages(newErrorMsgs);
-              setIsSubmitting(false);
-              return null;
-            }
-          }
-        }
-      }
-
+      // Sem pré-validação no navegador (isso baixava todos os clientes da
+      // loja). Duplicidade/conflito é decidido no servidor, no endpoint do
+      // pedido, que devolve a mensagem de erro adequada.
       const response = await fetch('/api/catalog/order', {
         method: 'POST',
         headers: {
@@ -710,13 +653,14 @@ export const Catalog: React.FC = () => {
                             {stepCheckout === 'ready_to_buy' && isExistingCustomer && (
                                 <div className="bg-green-50 border border-green-200 p-3 rounded-xl text-sm text-green-800 space-y-1 animate-fade-in">
                                     <p className="font-semibold">
-                                        👋 Olá, <b>{customerName}</b>! Reconhecemos seu número. Pronto para finalizar?
+                                        👋 Olá{recognizedFirstName ? <>, <b>{recognizedFirstName}</b></> : ''}! Reconhecemos seu número. Confirme seus dados para finalizar:
                                     </p>
                                     <button
                                         type="button"
                                         onClick={() => {
                                             setStepCheckout('phone_check');
                                             setIsExistingCustomer(false);
+                                            setRecognizedFirstName('');
                                         }}
                                         className="text-xs text-blue-600 hover:underline block font-medium"
                                     >
@@ -725,11 +669,13 @@ export const Catalog: React.FC = () => {
                                 </div>
                             )}
 
-                            {/* Se o cliente for NOVO ou se abriu o formulário completo */}
-                            {stepCheckout === 'complete_form' && (
+                            {/* Cliente novo preenche; cliente reconhecido confirma os dados */}
+                            {(stepCheckout === 'complete_form' || stepCheckout === 'ready_to_buy') && (
                                 <div className="space-y-3 bg-slate-50 p-3 rounded-xl border border-dashed border-slate-300 animate-fade-in">
                                     <p className="text-xs text-green-700 font-semibold flex items-center gap-1">
-                                        ✨ Número novo! Por favor, preencha seus dados:
+                                        {stepCheckout === 'ready_to_buy'
+                                          ? '🔒 Por segurança, confirme nome, CPF e e-mail:'
+                                          : '✨ Número novo! Por favor, preencha seus dados:'}
                                     </p>
                                     <div className="grid grid-cols-2 gap-2">
                                         <input
