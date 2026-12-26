@@ -73,19 +73,25 @@ BEGIN
   END IF;
 
   IF TG_OP = 'INSERT' THEN
-    -- Perfil novo sempre nasce como cliente em trial
+    -- Perfil novo sempre nasce como cliente em trial (máx. 7 dias)
     NEW.role := 'customer';
     NEW.subscription_status := 'trial';
-    NEW.subscription_expiry := NULL;
+    IF NEW.subscription_expiry IS NULL
+       OR NEW.subscription_expiry > now() + interval '7 days' THEN
+      NEW.subscription_expiry := now() + interval '7 days';
+    END IF;
     NEW.expires_at := NULL;
     RETURN NEW;
   END IF;
 
-  -- UPDATE: campos de assinatura/cargo são imutáveis pelo próprio usuário
+  -- UPDATE: campos de assinatura/cargo são imutáveis pelo próprio usuário,
+  -- exceto marcar a própria assinatura como expirada (o app faz isso ao
+  -- detectar o vencimento; só piora o próprio acesso, nunca melhora).
   IF NEW.role IS DISTINCT FROM OLD.role
-     OR NEW.subscription_status IS DISTINCT FROM OLD.subscription_status
      OR NEW.subscription_expiry IS DISTINCT FROM OLD.subscription_expiry
-     OR NEW.expires_at IS DISTINCT FROM OLD.expires_at THEN
+     OR NEW.expires_at IS DISTINCT FROM OLD.expires_at
+     OR (NEW.subscription_status IS DISTINCT FROM OLD.subscription_status
+         AND NEW.subscription_status <> 'expired') THEN
     RAISE EXCEPTION 'Campos de assinatura só podem ser alterados pelo servidor.';
   END IF;
 
