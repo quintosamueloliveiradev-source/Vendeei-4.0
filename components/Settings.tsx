@@ -116,16 +116,16 @@ export const Settings: React.FC = () => {
     e.preventDefault();
     setError('');
     if (modalType === 'restore') {
-      const { importData } = useStore() as any; 
       if (await importData(pendingFileContent, password)) closeModal();
       else setError('Senha incorreta ou erro técnico.');
     } else if (modalType === 'reset') {
       if (await resetSystem(password)) closeModal();
       else setError('Senha incorreta.');
     } else if (modalType === 'reset-initial') {
-      if (password.length < 4) { setError('Mínimo 4 caracteres.'); return; }
+      // Primeira configuração: cria a senha admin e já reseta com ela.
+      if (password.length < 6) { setError('Mínimo 6 caracteres.'); return; }
       if (password !== confirmPassword) { setError('Senhas não conferem.'); return; }
-      if (await resetSystem('admin') && await updateAdminPassword('admin', password)) closeModal();
+      if (await updateAdminPassword('', password) && await resetSystem(password)) closeModal();
       else setError('Erro crítico.');
     }
   };
@@ -133,10 +133,10 @@ export const Settings: React.FC = () => {
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPwdMessage(null);
-    if (pwdForm.new.length < 4) { setPwdMessage({ type: 'error', text: 'Mínimo 4 caracteres.' }); return; }
+    if (pwdForm.new.length < 6) { setPwdMessage({ type: 'error', text: 'Mínimo 6 caracteres.' }); return; }
     if (pwdForm.new !== pwdForm.confirm) { setPwdMessage({ type: 'error', text: 'Confirmação não confere.' }); return; }
     if (await updateAdminPassword(pwdForm.current, pwdForm.new)) {
-      setPwdMessage({ type: 'success', text: 'Senha alterada no Supabase!' });
+      setPwdMessage({ type: 'success', text: isDefaultPassword ? 'Senha administrativa criada!' : 'Senha alterada com sucesso!' });
       setPwdForm({ current: '', new: '', confirm: '' });
     } else setPwdMessage({ type: 'error', text: 'Senha atual incorreta.' });
   };
@@ -290,7 +290,7 @@ export const Settings: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-base font-semibold text-slate-800">Segurança da Conta</h3>
-                <p className="text-xs text-slate-500">Altere sua senha de acesso administrativo</p>
+                <p className="text-xs text-slate-500">{isDefaultPassword ? 'Você ainda não configurou sua senha administrativa. Crie uma abaixo (mínimo 6 caracteres).' : 'Altere sua senha de acesso administrativo'}</p>
               </div>
             </div>
 
@@ -304,13 +304,14 @@ export const Settings: React.FC = () => {
               
               <div className="space-y-1">
                 <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Senha Atual</label>
-                <input 
-                  type="password" 
-                  placeholder="Digite sua senha atual"
+                <input
+                  type="password"
+                  placeholder={isDefaultPassword ? 'Não precisa na primeira configuração' : 'Digite sua senha atual'}
                   value={pwdForm.current}
                   onChange={e => setPwdForm({...pwdForm, current: e.target.value})}
-                  className="w-full px-4 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-800 focus:border-indigo-500 focus:outline-none placeholder:text-slate-200"
-                  required
+                  className="w-full px-4 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-800 focus:border-indigo-500 focus:outline-none placeholder:text-slate-200 disabled:opacity-50"
+                  required={!isDefaultPassword}
+                  disabled={isDefaultPassword}
                 />
               </div>
 
@@ -319,7 +320,7 @@ export const Settings: React.FC = () => {
                   <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Nova Senha</label>
                   <input 
                     type="password" 
-                    placeholder="Min. 4 Caracteres"
+                    placeholder="Min. 6 Caracteres"
                     value={pwdForm.new}
                     onChange={e => setPwdForm({...pwdForm, new: e.target.value})}
                     className="w-full px-4 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-800 focus:border-indigo-500 focus:outline-none placeholder:text-slate-200"
@@ -340,7 +341,7 @@ export const Settings: React.FC = () => {
               </div>
 
               <button type="submit" className="w-full px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all">
-                Alterar Senha
+                {isDefaultPassword ? 'Criar Senha' : 'Alterar Senha'}
               </button>
             </form>
           </div>

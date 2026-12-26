@@ -1,5 +1,6 @@
 import express from 'express';
-import { timingSafeEqual } from 'crypto';
+import { timingSafeEqual, randomBytes, scrypt } from 'crypto';
+import { promisify } from 'util';
 import { createClient } from '@supabase/supabase-js';
 
 const app = express();
@@ -66,13 +67,100 @@ function safeEqual(a: string, b: string): boolean {
   return ba.length === bb.length && timingSafeEqual(ba, bb);
 }
 
+
+const scryptAsync = promisify(scrypt);
+
+// ---------------------------------------------------------------------------
+// Rate limiting (janela fixa, em memória).
+// ATENÇÃO: em ambiente serverless cada instância tem seu próprio contador,
+// então isto é uma proteção best-effort contra abuso/rajadas, não um limite
+// global exato. Para limite global seria preciso um store compartilhado
+// (ex.: Redis/Upstash).
+// ---------------------------------------------------------------------------
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function clientIp(req: express.Request): string {
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return forwarded || req.ip || req.socket?.remoteAddress || 'desconhecido';
+}
+
+function rateLimit(options: { max: number; windowMs?: number; scope: string; perUser?: boolean }) {
+  const windowMs = options.windowMs ?? 60_000;
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const now = Date.now();
+    if (rateBuckets.size > 10_000) {
+      for (const [k, v] of rateBuckets) if (v.resetAt <= now) rateBuckets.delete(k);
+    }
+    const userPart = options.perUser ? ((req as any).authUser?.id || 'anon') : '';
+    const key = `${options.scope}:${userPart}:${clientIp(req)}`;
+    let bucket = rateBuckets.get(key);
+    if (!bucket || bucket.resetAt <= now) {
+      bucket = { count: 0, resetAt: now + windowMs };
+      rateBuckets.set(key, bucket);
+    }
+    bucket.count += 1;
+    if (bucket.count > options.max) {
+      const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfter));
+      return res.status(429).json({
+        success: false,
+        message: 'Muitas tentativas em pouco tempo. Aguarde um minuto e tente novamente.'
+      });
+    }
+    return next();
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Senha administrativa por usuário (hash scrypt no servidor).
+// Formato gravado em profiles.admin_password_hash: scrypt$<salt hex>$<hash hex>
+// O hash nunca é devolvido para o navegador.
+// ---------------------------------------------------------------------------
+async function hashAdminPassword(password: string): Promise<string> {
+  const salt = randomBytes(16).toString('hex');
+  const derived = (await scryptAsync(password, salt, 64)) as Buffer;
+  return `scrypt$${salt}$${derived.toString('hex')}`;
+}
+
+async function verifyAdminPasswordHash(password: string, stored: string): Promise<boolean> {
+  const parts = String(stored || '').split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  try {
+    const derived = (await scryptAsync(password, parts[1], 64)) as Buffer;
+    const expected = Buffer.from(parts[2], 'hex');
+    return expected.length === derived.length && timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+async function getAdminPasswordHash(userId: string): Promise<string | null> {
+  const { data, error } = await supabaseClient!
+    .from('profiles')
+    .select('admin_password_hash')
+    .eq('id', userId)
+    .maybeSingle();
+  if (error) throw error;
+  return data?.admin_password_hash || null;
+}
+
+const digitsOnly = (value?: string) => String(value || '').replace(/\D/g, '');
+// Normaliza telefone brasileiro: remove o 55 do país quando presente.
+function normalizePhone(value?: string): string {
+  let digits = digitsOnly(value);
+  if ((digits.length === 12 || digits.length === 13) && digits.startsWith('55')) {
+    digits = digits.slice(2);
+  }
+  return digits;
+}
+
 // Rota de Health Check
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', serverTime: new Date().toISOString() });
 });
 
 // Proxy da API do Asaas Sandbox com tratamento refinado de erros
-app.post('/api/asaas/create-pix', requireAuth, async (req, res) => {
+app.post('/api/asaas/create-pix', requireAuth, rateLimit({ scope: 'create-pix', max: 10, perUser: true }), async (req, res) => {
   try {
     const { name, email, cpfCnpj, userId } = req.body;
     const apiKey = process.env.ASAAS_API_KEY;
@@ -377,7 +465,7 @@ app.get('/api/asaas/payments/:customerId', requireAuth, async (req, res) => {
 // Público por natureza (vitrine), então NADA que vem do navegador é
 // confiável: preço, custo, nome e regra do Pix são relidos do banco, e o
 // estoque só baixa com update condicional.
-app.post('/api/catalog/order', async (req: express.Request, res: express.Response) => {
+app.post('/api/catalog/order', rateLimit({ scope: 'catalog-order', max: 10 }), async (req: express.Request, res: express.Response) => {
   const decremented: { id: string; quantity: number }[] = [];
   let createdOrderId: string | null = null;
   try {
@@ -497,23 +585,33 @@ app.post('/api/catalog/order', async (req: express.Request, res: express.Respons
       // Buscar todos os clientes existentes do lojista
       const { data: existingStoreCustomers } = await supabaseClient
         .from('customers')
-        .select('*')
-        .eq('user_id', storeId);
+        .select('id, name, phone, cpf, email')
+        .eq('user_id', storeId)
+        .limit(5000);
 
       let existingCust: any = null;
 
       if (existingStoreCustomers && existingStoreCustomers.length > 0) {
-        existingCust = existingStoreCustomers.find((c: any) => {
-          const cPhoneDigits = cleanDigits(c.phone);
-          const cCpfDigits = cleanDigits(c.cpf);
-          const cEmailLower = (c.email || '').trim().toLowerCase();
+        const byPhone = existingStoreCustomers.find((c: any) =>
+          cleanPhoneDigits.length >= 8 && normalizePhone(c.phone) === normalizePhone(customerPhone));
+        const byEmail = existingStoreCustomers.find((c: any) =>
+          cleanEmailStr.length > 0 && (c.email || '').trim().toLowerCase() === cleanEmailStr);
+        const byCpf = existingStoreCustomers.find((c: any) =>
+          cleanCpfDigits.length >= 11 && cleanDigits(c.cpf) === cleanCpfDigits);
 
-          const matchPhone = cleanPhoneDigits.length >= 8 && cPhoneDigits.length >= 8 && cleanPhoneDigits === cPhoneDigits;
-          const matchEmail = cleanEmailStr.length > 0 && cEmailLower.length > 0 && cleanEmailStr === cEmailLower;
-          const matchCpf = cleanCpfDigits.length >= 11 && cCpfDigits.length >= 11 && cleanCpfDigits === cCpfDigits;
-
-          return matchPhone || matchEmail || matchCpf;
-        });
+        // E-mail/CPF de OUTRO cliente (telefone diferente) = conflito.
+        // A mensagem não expõe nenhum dado do outro cliente.
+        const conflict = [byEmail, byCpf].find((c: any) => c && (!byPhone || c.id !== byPhone.id));
+        if (conflict) {
+          const isCpf = byCpf && conflict.id === byCpf.id;
+          return res.status(400).json({
+            success: false,
+            message: isCpf
+              ? 'Este CPF já está cadastrado no sistema.'
+              : 'Este E-mail já está sendo utilizado por outro cliente.'
+          });
+        }
+        existingCust = byPhone || null;
       }
 
       if (existingCust) {
@@ -521,7 +619,7 @@ app.post('/api/catalog/order', async (req: express.Request, res: express.Respons
         const cCpfDigits = cleanDigits(existingCust.cpf);
         const cEmailLower = (existingCust.email || '').trim().toLowerCase();
 
-        const phoneMatches = cleanPhoneDigits.length >= 8 && cPhoneDigits.length >= 8 && cleanPhoneDigits === cPhoneDigits;
+        const phoneMatches = cleanPhoneDigits.length >= 8 && normalizePhone(existingCust.phone) === normalizePhone(customerPhone);
 
         if (!phoneMatches) {
           let mensAviso = "Dados de contato já cadastrados em nossa base.";
@@ -679,7 +777,7 @@ app.post('/api/catalog/order', async (req: express.Request, res: express.Respons
 // Só cancela pedido DESTA loja ainda aguardando pagamento, uma única vez:
 // a transição de status é condicional, então cancelar duas vezes não
 // devolve estoque em dobro.
-app.post('/api/catalog/cancel-order', async (req: express.Request, res: express.Response) => {
+app.post('/api/catalog/cancel-order', rateLimit({ scope: 'catalog-cancel', max: 10 }), async (req: express.Request, res: express.Response) => {
   try {
     const { orderId, storeId } = req.body;
 
@@ -768,6 +866,103 @@ app.post('/api/catalog/cancel-order', async (req: express.Request, res: express.
       success: false,
       message: error.message || 'Erro ao cancelar pedido no servidor.'
     });
+  }
+});
+
+
+// ---------------------------------------------------------------------------
+// Senha administrativa por usuário.
+// Substitui a antiga senha global em texto puro ('admin' / app_settings):
+// cada lojista tem a sua, guardada só como hash scrypt no servidor.
+// ---------------------------------------------------------------------------
+app.get('/api/admin-password/status', requireAuth, async (req, res) => {
+  try {
+    const hash = await getAdminPasswordHash((req as any).authUser.id);
+    return res.json({ success: true, configured: !!hash });
+  } catch (err) {
+    console.error('Erro ao consultar status da senha admin:', err);
+    return res.status(500).json({ success: false, message: 'Erro ao consultar a senha administrativa.' });
+  }
+});
+
+app.post('/api/admin-password/set', requireAuth, rateLimit({ scope: 'admin-password-set', max: 10, perUser: true }), async (req, res) => {
+  try {
+    const userId = (req as any).authUser.id;
+    const { currentPassword, newPassword } = req.body || {};
+    if (typeof newPassword !== 'string' || newPassword.length < 6 || newPassword.length > 128) {
+      return res.status(400).json({ success: false, message: 'A nova senha deve ter no mínimo 6 caracteres.' });
+    }
+    const existingHash = await getAdminPasswordHash(userId);
+    if (existingHash) {
+      const ok = typeof currentPassword === 'string'
+        && await verifyAdminPasswordHash(currentPassword, existingHash);
+      if (!ok) {
+        return res.status(401).json({ success: false, message: 'Senha atual incorreta.' });
+      }
+    }
+    const { data: updated, error } = await supabaseClient!
+      .from('profiles')
+      .update({ admin_password_hash: await hashAdminPassword(newPassword) })
+      .eq('id', userId)
+      .select('id');
+    if (error) throw error;
+    if (!updated || updated.length === 0) {
+      return res.status(404).json({ success: false, message: 'Perfil não encontrado.' });
+    }
+    return res.json({ success: true, configured: true });
+  } catch (err) {
+    console.error('Erro ao definir senha admin:', err);
+    return res.status(500).json({ success: false, message: 'Erro ao salvar a senha administrativa.' });
+  }
+});
+
+app.post('/api/admin-password/verify', requireAuth, rateLimit({ scope: 'admin-password-verify', max: 10, perUser: true }), async (req, res) => {
+  try {
+    const { password } = req.body || {};
+    if (typeof password !== 'string' || !password) {
+      return res.status(400).json({ success: false, message: 'Senha obrigatória.' });
+    }
+    const hash = await getAdminPasswordHash((req as any).authUser.id);
+    if (!hash) {
+      return res.json({ success: true, valid: false, configured: false });
+    }
+    const valid = await verifyAdminPasswordHash(password, hash);
+    return res.json({ success: true, valid, configured: true });
+  } catch (err) {
+    console.error('Erro ao verificar senha admin:', err);
+    return res.status(500).json({ success: false, message: 'Erro ao verificar a senha administrativa.' });
+  }
+});
+
+// Reconhecimento de cliente da vitrine pública.
+// Antes o navegador baixava TODOS os clientes da loja (nome, e-mail, CPF,
+// telefone). Agora a busca é no servidor e a resposta traz só se achou e o
+// primeiro nome, para a saudação — nenhum outro dado pessoal sai daqui.
+app.post('/api/catalog/customer-lookup', rateLimit({ scope: 'customer-lookup', max: 20 }), async (req: express.Request, res: express.Response) => {
+  try {
+    const { storeId, phone } = req.body || {};
+    const normalized = normalizePhone(typeof phone === 'string' ? phone : '');
+    if (!storeId || typeof storeId !== 'string' || normalized.length < 10 || normalized.length > 11) {
+      return res.status(400).json({ success: false, message: 'Informe a loja e um telefone válido com DDD.' });
+    }
+    if (!supabaseClient) {
+      return res.status(500).json({ success: false, message: 'Cliente Supabase não inicializado no servidor.' });
+    }
+    const { data: customers, error } = await supabaseClient
+      .from('customers')
+      .select('name, phone')
+      .eq('user_id', storeId)
+      .limit(5000);
+    if (error) throw error;
+    const found = (customers || []).find((c: any) => normalizePhone(c.phone) === normalized);
+    if (!found) {
+      return res.json({ success: true, found: false });
+    }
+    const firstName = String(found.name || '').trim().split(/\s+/)[0] || '';
+    return res.json({ success: true, found: true, firstName });
+  } catch (err) {
+    console.error('Erro no reconhecimento de cliente do catálogo:', err);
+    return res.status(500).json({ success: false, message: 'Erro ao verificar o telefone.' });
   }
 });
 
