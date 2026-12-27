@@ -1,6 +1,7 @@
 import React, { useRef, useState, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
 import { getAuthHeaders } from '../lib/supabase';
+import { AdminPasswordRecovery } from './AdminPasswordRecovery';
 import { 
   Download, 
   Upload, 
@@ -32,6 +33,8 @@ export const Settings: React.FC = () => {
   const [error, setError] = useState('');
 
   const [pwdForm, setPwdForm] = useState({ current: '', new: '', confirm: '' });
+  const [showRecovery, setShowRecovery] = useState(false);
+  const [showModalRecovery, setShowModalRecovery] = useState(false);
   const [pwdMessage, setPwdMessage] = useState<{type: 'success' | 'error', text: string} | null>(null);
 
   // Estados do histórico de faturas
@@ -147,6 +150,7 @@ export const Settings: React.FC = () => {
     setConfirmPassword('');
     setError('');
     setPendingFileContent(null);
+    setShowModalRecovery(false);
   };
 
   const isDanger = modalType === 'reset' || modalType === 'reset-initial';
@@ -344,6 +348,27 @@ export const Settings: React.FC = () => {
                 {isDefaultPassword ? 'Criar Senha' : 'Alterar Senha'}
               </button>
             </form>
+
+            {!isDefaultPassword && !showRecovery && (
+              <button
+                type="button" onClick={() => { setPwdMessage(null); setShowRecovery(true); }}
+                className="text-xs font-bold text-indigo-600 hover:text-indigo-800 underline underline-offset-2"
+              >
+                Esqueci minha senha administrativa
+              </button>
+            )}
+            {!isDefaultPassword && showRecovery && (
+              <div className="pt-2 border-t border-slate-100">
+                <AdminPasswordRecovery
+                  onCancel={() => setShowRecovery(false)}
+                  onSuccess={() => {
+                    setShowRecovery(false);
+                    setPwdForm({ current: '', new: '', confirm: '' });
+                    setPwdMessage({ type: 'success', text: 'Senha administrativa redefinida!' });
+                  }}
+                />
+              </div>
+            )}
           </div>
         )}
 
@@ -405,6 +430,18 @@ export const Settings: React.FC = () => {
               <button onClick={closeModal} className="p-2 hover:bg-white/50 rounded-full transition-colors"><X size={24}/></button>
             </div>
             
+            {showModalRecovery ? (
+              <div className="p-8">
+                <AdminPasswordRecovery
+                  onCancel={() => setShowModalRecovery(false)}
+                  onSuccess={(newPassword) => {
+                    setPassword(newPassword);
+                    setShowModalRecovery(false);
+                    setError('');
+                  }}
+                />
+              </div>
+            ) : (
             <form onSubmit={handleSubmitPassword} className="p-8 space-y-6">
               <div className="p-4 bg-slate-50 rounded-2xl text-body-md font-body-md text-slate-600 border border-slate-100 font-semibold leading-relaxed">
                 {modalType === 'reset' && "Esta ação apagará permanentemente todos os produtos e vendas. Confirme com sua senha administrativa."}
@@ -442,11 +479,18 @@ export const Settings: React.FC = () => {
 
               {error && <div className="p-3 bg-red-50 text-red-600 rounded-xl text-xs font-bold border border-red-100 flex items-center gap-2 animate-shake"><AlertTriangle size={14} />{error}</div>}
 
+              {modalType !== 'reset-initial' && (
+                <button type="button" onClick={() => { setError(''); setShowModalRecovery(true); }} className="text-xs font-bold text-indigo-600 hover:text-indigo-800 underline underline-offset-2">
+                  Esqueci minha senha administrativa
+                </button>
+              )}
+
               <div className="flex gap-4 pt-2">
                 <button type="button" onClick={closeModal} className="flex-1 px-4 py-4 border-2 border-slate-200 text-slate-500 rounded-2xl hover:bg-slate-50 font-title-md text-xs uppercase tracking-wider transition-colors">Cancelar</button>
                 <button type="submit" className={`flex-1 px-4 py-4 text-white rounded-2xl font-title-md text-xs uppercase tracking-wider shadow-lg transition-all active:scale-[0.98] ${isDanger ? 'bg-red-600 hover:bg-red-700 shadow-red-200' : 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-200'}`}>Confirmar</button>
               </div>
             </form>
+            )}
           </div>
         </div>
       )}
