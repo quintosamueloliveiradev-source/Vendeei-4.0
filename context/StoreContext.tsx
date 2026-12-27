@@ -3,6 +3,7 @@ import React, { createContext, useContext, useState, useEffect, ReactNode } from
 import { Product, Sale, CartItem, Profile, Customer } from '../types';
 import { INITIAL_PRODUCTS } from '../constants';
 import { supabase, getAuthHeaders, PROFILE_COLUMNS } from '../lib/supabase';
+import { hasSubscriptionAccess } from '../lib/subscription';
 import { User } from '@supabase/supabase-js';
 import { playOrderEnteredSound, playOrderCanceledSound } from '../services/audioService';
 
@@ -520,24 +521,14 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const checkSubscription = () => {
     if (!profile) return false;
-    // Administrador tem acesso irrestrito
-    if (profile.role === 'admin') return true;
-
-    const status = profile.subscriptionStatus || profile.subscription_status;
-    const expiry = profile.trialEndDate || profile.subscription_expiry;
-
-    // Se o status for 'active', permite acesso total.
-    if (status === 'active') return true;
-
-    // Se o status for 'trial' e data atual menor que trialEndDate, permite acesso total.
-    if (status === 'trial') {
-      if (!expiry) return true; // Se não tem data, assume que está em teste
-      const trialEnd = new Date(expiry);
-      return new Date() < trialEnd;
-    }
-
-    // Se o status for 'expired' ou 'canceled', bloqueia o acesso.
-    return false;
+    // Regra em lib/subscription.ts: admin isento; trial e assinatura paga
+    // valem até subscription_expiry — assinatura paga vencida bloqueia na
+    // mesma tela do trial vencido (SubscriptionGate), com renovação via Pix.
+    return hasSubscriptionAccess({
+      role: profile.role,
+      status: profile.subscriptionStatus || profile.subscription_status,
+      expiry: profile.trialEndDate || profile.subscription_expiry,
+    });
   };
 
   const addToast = (message: string, type: Toast['type'] = 'info') => {

@@ -14,7 +14,8 @@ import { SubscriptionGate } from './components/SubscriptionGate';
 import { Catalog } from './components/Catalog';
 import { CatalogSettings } from './components/CatalogSettings';
 import { ViewState } from './types';
-import { X, CheckCircle, AlertCircle, Info, Loader2, Megaphone, AlertTriangle } from 'lucide-react';
+import { X, CheckCircle, AlertCircle, Info, Loader2, Megaphone } from 'lucide-react';
+import { NoticeBanners } from './components/NoticeBanners';
 import { supabase } from './lib/supabase';
 import { PixCheckoutModal } from './components/PixCheckoutModal';
 
@@ -99,19 +100,6 @@ const MainContent: React.FC = () => {
     }
   }, [profile?.role, user?.email, currentView]);
 
-  const getTrialDaysRemaining = () => {
-    if (!profile) return null;
-    const status = profile.subscriptionStatus || profile.subscription_status;
-    const expiry = profile.trialEndDate || profile.subscription_expiry;
-    if (status !== 'trial') return null;
-    if (!expiry) return null;
-    
-    const expiryDate = new Date(expiry);
-    const diffTime = expiryDate.getTime() - Date.now();
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-    return diffDays;
-  };
-
   if (loading || (user && !profile)) {
     return (
       <div className="min-h-screen bg-white flex flex-col items-center justify-center p-8 text-center space-y-6">
@@ -146,9 +134,6 @@ const MainContent: React.FC = () => {
   
   if (!checkSubscription()) return <SubscriptionGate />;
 
-  const daysRemaining = getTrialDaysRemaining();
-  const showTrialBanner = daysRemaining !== null && daysRemaining <= 3 && daysRemaining >= 0;
-
   const renderView = () => {
     switch (currentView) {
       case 'dashboard': return <Dashboard setView={setCurrentView} />;
@@ -173,30 +158,12 @@ const MainContent: React.FC = () => {
         <Sidebar currentView={currentView} setView={setCurrentView} />
         
         <main className="flex-1 ml-20 lg:ml-64 p-4 lg:p-6 transition-all duration-300 flex flex-col">
-          {/* Warning Pre-Expiry Trial Banner */}
-          {showTrialBanner && (
-            <div className="mb-5 bg-orange-50/65 border border-orange-200/80 border-l-4 border-l-orange-500 p-3 rounded-xl flex flex-col md:flex-row items-center justify-between gap-3 animate-fade-in shadow-sm">
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-full bg-orange-100 flex items-center justify-center text-orange-600 shrink-0">
-                  <AlertTriangle size={16} />
-                </div>
-                <div>
-                  <p className="text-xs font-medium text-slate-800 tracking-tight leading-snug">
-                    Sua demonstração gratuita do Vendeei expira em <span className="font-semibold text-orange-700">{daysRemaining} {daysRemaining === 1 ? 'dia' : 'dias'}</span>.
-                  </p>
-                  <p className="text-[11px] text-slate-500 mt-0.5 font-normal">
-                    Evite bloqueios indesejados e ative sua assinatura mensal por apenas R$ 14,90!
-                  </p>
-                </div>
-              </div>
-              <button 
-                onClick={() => setIsCheckoutOpen(true)}
-                className="px-3 py-1.5 border border-orange-200 text-orange-600 bg-white hover:bg-orange-50 hover:text-orange-700 rounded-lg text-[11px] font-medium transition-all active:scale-95 flex items-center justify-center cursor-pointer shrink-0"
-              >
-                Ativar Agora
-              </button>
-            </div>
-          )}
+          {/* Avisos automáticos: trial/assinatura (todas as telas) e estoque baixo (Dashboard) */}
+          <NoticeBanners
+            currentView={currentView}
+            setView={setCurrentView}
+            onCheckout={() => setIsCheckoutOpen(true)}
+          />
 
           <div className="max-w-7xl mx-auto w-full flex-1">
             {renderView()}

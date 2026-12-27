@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { supabase, getAuthHeaders } from '../lib/supabase';
+import { subscriptionBlockReason } from '../lib/subscription';
 
 // Controle visual para Produção - quando true, esconde botões/mensagens de simulação/debug
 const isProduction = import.meta.env.PROD;
@@ -104,6 +105,41 @@ const isValidCNPJ = (cnpj: string): boolean => {
 
 export const SubscriptionGate: React.FC = () => {
   const { profile, addToast, signOut } = useStore();
+
+  // Mesma tela para trial vencido, assinatura paga vencida e assinatura
+  // inativa — só o texto muda. A renovação via Pix abaixo é o caminho de
+  // volta em todos os casos.
+  const blockReason = subscriptionBlockReason({
+    role: profile?.role,
+    status: profile?.subscriptionStatus || profile?.subscription_status,
+    expiry: profile?.trialEndDate || profile?.subscription_expiry,
+  });
+  const expiryLabel = profile?.subscription_expiry
+    ? new Date(profile.subscription_expiry).toLocaleDateString('pt-BR')
+    : null;
+  const gateCopy = blockReason === 'subscription-expired'
+    ? {
+        badge: 'Assinatura Vencida',
+        title: <>Sua assinatura <span className="text-emerald-400">venceu</span></>,
+        description: `Sua assinatura${expiryLabel ? ` venceu em ${expiryLabel}` : ' venceu'} e o acesso ao Vendeei ficou pausado. Seus dados continuam guardados: renove por R$ 14,90 no Pix para voltar a usar o sistema na hora.`,
+        priceLabel: 'Renovação Mensal',
+        ctaLabel: 'Renovar com PIX Imediato',
+      }
+    : blockReason === 'subscription-inactive'
+      ? {
+          badge: 'Assinatura Inativa',
+          title: <>Sua assinatura está <span className="text-emerald-400">inativa</span></>,
+          description: 'Seu acesso ao Vendeei está pausado. Seus dados continuam guardados: ative a assinatura por R$ 14,90 no Pix para voltar a usar o sistema na hora.',
+          priceLabel: 'Assinatura Mensal',
+          ctaLabel: 'Ativar com PIX Imediato',
+        }
+      : {
+          badge: 'Período de Teste Encerrado',
+          title: <>Seus 7 dias gratuitos <span className="text-emerald-400">chegaram ao fim</span></>,
+          description: 'Obrigado por usar o Vendeei para gerenciar seu negócio! Seu período de demonstração gratuita expirou. Escolha um plano para ativar o acesso total.',
+          priceLabel: 'Assinatura Mensal',
+          ctaLabel: 'Pagar com PIX Imediato',
+        };
   const [showIntegrationsGuide, setShowIntegrationsGuide] = useState(false);
   const [loadingPayment, setLoadingPayment] = useState(false);
   
@@ -302,15 +338,15 @@ export const SubscriptionGate: React.FC = () => {
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 bg-amber-500/15 border border-amber-500/30 text-amber-400 rounded-full text-label-sm font-label-sm font-semibold uppercase tracking-wider mb-6">
               <Clock size={12} />
-              Período de Teste Encerrado
+              {gateCopy.badge}
             </div>
 
             <h2 className="text-headline-lg font-headline-lg tracking-tight mb-4 leading-tight">
-              Seus 7 dias gratuitos <span className="text-emerald-400">chegaram ao fim</span>
+              {gateCopy.title}
             </h2>
-            
+
             <p className="text-body-md font-body-md text-slate-400 mb-8 leading-relaxed">
-              Obrigado por usar o Vendeei para gerenciar seu negócio! Seu período de demonstração gratuita expirou. Escolha um plano para ativar o acesso total.
+              {gateCopy.description}
             </p>
             
             <div className="space-y-4">
@@ -362,7 +398,7 @@ export const SubscriptionGate: React.FC = () => {
           {paymentStep === 'initial' && (
             <div className="space-y-6">
               <div className="text-center">
-                <span className="text-label-sm font-label-sm uppercase tracking-wide font-bold text-slate-400 block">Assinatura Mensal</span>
+                <span className="text-label-sm font-label-sm uppercase tracking-wide font-bold text-slate-400 block">{gateCopy.priceLabel}</span>
                 <div className="flex items-baseline justify-center gap-1 mt-2">
                   <span className="text-sm font-bold text-slate-400">R$</span>
                   <span className="text-display-lg font-display-lg font-bold text-slate-900 font-debug-mono tracking-tight">14,90</span>
@@ -408,7 +444,7 @@ export const SubscriptionGate: React.FC = () => {
                     ) : (
                       <>
                         <Smartphone size={16} />
-                        Pagar com PIX Imediato 
+                        {gateCopy.ctaLabel}
                       </>
                     )}
                   </button>

@@ -17,6 +17,12 @@ export const Inventory: React.FC = () => {
     return open;
   });
   const [selectedCategory, setSelectedCategory] = useState('all');
+  // Atalho vindo do aviso de estoque baixo (Dashboard): abre já filtrado.
+  const [onlyLowStock, setOnlyLowStock] = useState(() => {
+    const open = sessionStorage.getItem('vendeei_inventory_low_stock') === 'true';
+    if (open) sessionStorage.removeItem('vendeei_inventory_low_stock');
+    return open;
+  });
   const [formData, setFormData] = useState<Partial<Product> & { margin?: number }>(() => {
     const saved = sessionStorage.getItem('inventory_form_data');
     if (saved) {
@@ -62,7 +68,9 @@ export const Inventory: React.FC = () => {
   const filteredProducts = products.filter(p => {
     const matchesSearch = p.name.toLowerCase().includes(searchTerm.toLowerCase());
     const matchesCategory = selectedCategory === 'all' || p.category === selectedCategory;
-    return matchesSearch && matchesCategory;
+    // Mesmo limiar do aviso de estoque baixo (lib/notices.ts).
+    const matchesLowStock = !onlyLowStock || p.stock < 5;
+    return matchesSearch && matchesCategory && matchesLowStock;
   });
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -174,6 +182,15 @@ export const Inventory: React.FC = () => {
                 </select>
                 <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" size={14} />
               </div>
+              {onlyLowStock && (
+                <button
+                  onClick={() => setOnlyLowStock(false)}
+                  title="Remover filtro de estoque baixo"
+                  className="flex items-center gap-1.5 self-center bg-amber-50 border border-amber-200 text-amber-700 px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-amber-100 transition-all active:scale-95 cursor-pointer whitespace-nowrap"
+                >
+                  Só estoque baixo <X size={13} />
+                </button>
+              )}
             </div>
 
             <div className="overflow-x-auto">
