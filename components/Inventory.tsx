@@ -1,13 +1,20 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
 import { Product } from '../types';
-import { Plus, Search, Edit2, Trash2, X, Box, Image as ImageIcon, Filter, ChevronDown, ChevronUp, DollarSign, Tag, Archive, AlertCircle, Barcode, Loader2 } from 'lucide-react';
+import { Plus, Search, Edit2, Trash2, X, Box, Image as ImageIcon, Filter, ChevronDown, ChevronUp, DollarSign, Tag, Archive, AlertCircle, Barcode, Loader2, FileSpreadsheet } from 'lucide-react';
+import { ProductImportModal } from './ProductImportModal';
 
 export const Inventory: React.FC = () => {
   const { products, deleteProduct, addProduct, updateProduct, loading } = useStore();
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(() => {
     return sessionStorage.getItem('inventory_modal_open') === 'true';
+  });
+  // Atalho vindo do checklist de primeiros passos (Dashboard).
+  const [isImportOpen, setIsImportOpen] = useState(() => {
+    const open = sessionStorage.getItem('vendeei_open_product_import') === 'true';
+    if (open) sessionStorage.removeItem('vendeei_open_product_import');
+    return open;
   });
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [formData, setFormData] = useState<Partial<Product> & { margin?: number }>(() => {
@@ -109,9 +116,14 @@ export const Inventory: React.FC = () => {
           <h2 className="text-xl font-semibold font-sans text-slate-800">Gerenciamento de Estoque</h2>
           <p className="text-sm font-sans text-slate-500">Controle total sobre seus produtos e margens.</p>
         </div>
-        <button onClick={() => { setFormData({ name: '', category: '', price: 0, costPrice: 0, stock: 0, description: '', imageUrl: '', barcode: '' }); setIsEditing(false); setIsModalOpen(true); }} className="flex items-center gap-1.5 bg-emerald-600 text-white px-4 py-1.5 rounded-lg text-sm font-sans font-medium hover:bg-emerald-700 transition-all shadow-sm active:scale-95">
-          <Plus size={16} /> Novo Produto
-        </button>
+        <div className="flex items-center gap-2">
+          <button onClick={() => setIsImportOpen(true)} className="flex items-center gap-1.5 bg-white border border-emerald-200 text-emerald-700 px-4 py-1.5 rounded-lg text-sm font-sans font-medium hover:bg-emerald-50 transition-all shadow-sm active:scale-95">
+            <FileSpreadsheet size={16} /> Importar planilha
+          </button>
+          <button onClick={() => { setFormData({ name: '', category: '', price: 0, costPrice: 0, stock: 0, description: '', imageUrl: '', barcode: '' }); setIsEditing(false); setIsModalOpen(true); }} className="flex items-center gap-1.5 bg-emerald-600 text-white px-4 py-1.5 rounded-lg text-sm font-sans font-medium hover:bg-emerald-700 transition-all shadow-sm active:scale-95">
+            <Plus size={16} /> Novo Produto
+          </button>
+        </div>
       </div>
 
       <div className="bg-white rounded-xl border-2 border-slate-200 overflow-hidden shadow-sm">
@@ -129,6 +141,12 @@ export const Inventory: React.FC = () => {
               className="flex items-center gap-2 bg-emerald-600 text-white px-6 py-3.5 rounded-xl font-title-md hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-600/20 active:scale-95 text-sm"
             >
               <Plus size={18} /> Cadastrar Meu Primeiro Produto
+            </button>
+            <button
+              onClick={() => setIsImportOpen(true)}
+              className="flex items-center gap-2 mt-3 bg-white border border-emerald-200 text-emerald-700 px-6 py-3 rounded-xl font-title-md hover:bg-emerald-50 transition-all active:scale-95 text-sm"
+            >
+              <FileSpreadsheet size={18} /> Ou importar de uma planilha
             </button>
           </div>
         ) : (
@@ -401,6 +419,7 @@ export const Inventory: React.FC = () => {
           </div>
         </div>
       )}
+      <ProductImportModal isOpen={isImportOpen} onClose={() => setIsImportOpen(false)} />
     </div>
   );
 };
