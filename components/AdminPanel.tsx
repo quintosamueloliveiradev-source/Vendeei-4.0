@@ -34,7 +34,7 @@ import {
 } from 'recharts';
 import { useStore } from '../context/StoreContext';
 import { Profile } from '../types';
-import { supabase } from '../lib/supabase';
+import { supabase, PROFILE_COLUMNS } from '../lib/supabase';
 
 export const AdminPanel: React.FC = () => {
   const { user, profile, addToast } = useStore();
@@ -106,7 +106,7 @@ export const AdminPanel: React.FC = () => {
     try {
       const { data, error } = await supabase
         .from('profiles')
-        .select('*')
+        .select(PROFILE_COLUMNS)
         .order('created_at', { ascending: false });
 
       if (error) throw error;

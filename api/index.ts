@@ -934,6 +934,57 @@ app.post('/api/admin-password/verify', requireAuth, rateLimit({ scope: 'admin-pa
   }
 });
 
+// Recuperação da senha administrativa esquecida: o lojista prova que é o
+// dono da conta informando a senha de LOGIN (Supabase Auth) e define uma
+// nova senha admin. A senha da conta é conferida no servidor, direto no
+// endpoint de token do Supabase Auth, e nunca é gravada nem logada.
+app.post('/api/admin-password/reset', requireAuth, rateLimit({ scope: 'admin-password-reset', max: 10, perUser: true }), async (req, res) => {
+  try {
+    const authUser = (req as any).authUser;
+    const { accountPassword, newPassword } = req.body || {};
+    if (typeof accountPassword !== 'string' || !accountPassword) {
+      return res.status(400).json({ success: false, message: 'Informe a senha da sua conta (a de login).' });
+    }
+    if (typeof newPassword !== 'string' || newPassword.length < 6 || newPassword.length > 128) {
+      return res.status(400).json({ success: false, message: 'A nova senha deve ter no mínimo 6 caracteres.' });
+    }
+    if (!authUser?.email || !supabaseUrl) {
+      return res.status(500).json({ success: false, message: 'Não foi possível recuperar a senha agora.' });
+    }
+
+    // Confere a senha da conta no Supabase Auth (grant_type=password).
+    // A apikey é a anon (pública); sem ela, usa a chave já configurada.
+    const apikey = process.env.VITE_SUPABASE_ANON_KEY || supabaseKey;
+    const tokenResponse = await fetch(`${supabaseUrl.replace(/\/$/, '')}/auth/v1/token?grant_type=password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey, Authorization: `Bearer ${apikey}` },
+      body: JSON.stringify({ email: authUser.email, password: accountPassword })
+    });
+    if (!tokenResponse.ok) {
+      return res.status(401).json({ success: false, message: 'Senha da conta incorreta.' });
+    }
+    const tokenData: any = await tokenResponse.json().catch(() => null);
+    // A senha precisa ser da MESMA conta da sessão (não de outra conta).
+    if (!tokenData?.user?.id || tokenData.user.id !== authUser.id) {
+      return res.status(401).json({ success: false, message: 'Senha da conta incorreta.' });
+    }
+
+    const { data: updated, error } = await supabaseClient!
+      .from('profiles')
+      .update({ admin_password_hash: await hashAdminPassword(newPassword) })
+      .eq('id', authUser.id)
+      .select('id');
+    if (error) throw error;
+    if (!updated || updated.length === 0) {
+      return res.status(404).json({ success: false, message: 'Perfil não encontrado.' });
+    }
+    return res.json({ success: true, configured: true });
+  } catch (err) {
+    console.error('Erro ao recuperar senha admin:', err);
+    return res.status(500).json({ success: false, message: 'Erro ao recuperar a senha administrativa.' });
+  }
+});
+
 // Reconhecimento de cliente da vitrine pública.
 // Antes o navegador baixava TODOS os clientes da loja (nome, e-mail, CPF,
 // telefone). Agora a busca é no servidor e a resposta traz só se achou e o

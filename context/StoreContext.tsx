@@ -2,7 +2,7 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { Product, Sale, CartItem, Profile, Customer } from '../types';
 import { INITIAL_PRODUCTS } from '../constants';
-import { supabase, getAuthHeaders } from '../lib/supabase';
+import { supabase, getAuthHeaders, PROFILE_COLUMNS } from '../lib/supabase';
 import { User } from '@supabase/supabase-js';
 import { playOrderEnteredSound, playOrderCanceledSound } from '../services/audioService';
 
@@ -38,6 +38,7 @@ interface StoreContextType {
   resetSystem: (password: string) => Promise<boolean>;
   updateAdminPassword: (currentPw: string, newPw: string) => Promise<boolean>;
   verifyAdminPassword: (password: string) => Promise<boolean>;
+  resetAdminPassword: (accountPassword: string, newPw: string) => Promise<boolean>;
   importData: (data: any, password: string) => Promise<boolean>;
   exportSalesToCSV: () => void;
   signOut: () => Promise<void>;
@@ -345,7 +346,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           console.log(`Buscando perfil no banco... (Tentativas restantes: ${retries})`);
           const { data: profileData, error: profileError } = await supabase
             .from('profiles')
-            .select('*')
+            .select(PROFILE_COLUMNS)
             .eq('id', user.id);
 
           if (profileError) {
@@ -390,7 +391,6 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             subscription_status: status,
             subscriptionStatus: status,
             trialEndDate: trialEndDateStr,
-            stripeCustomerId: currentProfile.stripe_customer_id || undefined,
             asaasCustomerId: currentProfile.asaas_customer_id || undefined
           };
 
@@ -415,7 +415,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           const { data: newProfile, error: createError } = await supabase
             .from('profiles')
             .upsert([defaultProfile])
-            .select()
+            .select(PROFILE_COLUMNS)
             .single();
 
           if (createError) {
@@ -1055,6 +1055,41 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
   };
 
+  // Recuperação da senha admin esquecida: confirma a senha da conta
+  // (login) no servidor e define uma nova senha administrativa.
+  // No demo não há conta: redefine a senha local direto.
+  const resetAdminPassword = async (accountPassword: string, newPw: string) => {
+    if (newPw.length < 6) {
+      addToast('A nova senha deve ter no mínimo 6 caracteres', 'error');
+      return false;
+    }
+    if (isDemoMode) {
+      setDemoAdminPassword(newPw);
+      localStorage.setItem('vendeei_demo_admin_password', newPw);
+      addToast('Senha administrativa redefinida (Modo Demo)', 'success');
+      return true;
+    }
+    try {
+      const response = await fetch('/api/admin-password/reset', {
+        method: 'POST',
+        headers: await getAuthHeaders(),
+        body: JSON.stringify({ accountPassword, newPassword: newPw })
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data?.success) {
+        if (data?.message) addToast(data.message, 'error');
+        return false;
+      }
+      setAdminPasswordConfigured(true);
+      addToast('Senha administrativa redefinida!', 'success');
+      return true;
+    } catch (err) {
+      console.error('Erro ao recuperar senha admin:', err);
+      addToast('Erro ao recuperar a senha administrativa', 'error');
+      return false;
+    }
+  };
+
   const resetSystem = async (password: string) => {
     if (!(await verifyAdminPassword(password))) return false;
     if (isDemoMode) {
@@ -1181,7 +1216,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           setLoading(false);
         }
       },
-      resetSystem, updateAdminPassword, verifyAdminPassword, exportSalesToCSV,
+      resetSystem, updateAdminPassword, verifyAdminPassword, resetAdminPassword, exportSalesToCSV,
       isDemoMode, enterDemoMode
     }}>
       {children}

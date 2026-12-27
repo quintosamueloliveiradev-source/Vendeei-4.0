@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase';
 import { Sale } from '../types';
 import { Clock, CreditCard, Banknote, QrCode, AlertTriangle, X, RotateCcw, Ban, ShieldCheck, ShieldAlert, Key, Info, Calendar, Filter, ChevronRight, FileDown, User, PlusCircle, Printer, Ticket, FileText, Search, Loader2 } from 'lucide-react';
 import { printReceipt } from '../services/receiptService';
+import { AdminPasswordRecovery } from './AdminPasswordRecovery';
 
 export const SalesHistory: React.FC = () => {
   const { sales, cancelSale, isDefaultPassword, updateAdminPassword, exportSalesToCSV, loading, updateSaleStatus } = useStore();
@@ -18,6 +19,7 @@ export const SalesHistory: React.FC = () => {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
+  const [showRecovery, setShowRecovery] = useState(false);
 
   const [searchTerm, setSearchTerm] = useState('');
 
@@ -80,6 +82,7 @@ export const SalesHistory: React.FC = () => {
     setPassword('');
     setConfirmPassword('');
     setError('');
+    setShowRecovery(false);
   };
 
   const handleConfirmarPix = async (sale: Sale) => {
@@ -337,6 +340,19 @@ export const SalesHistory: React.FC = () => {
               <button onClick={closeModals} className="p-2 hover:bg-white/50 rounded-full transition-colors"><X size={24}/></button>
             </div>
             
+            {showRecovery ? (
+              <div className="p-8">
+                <AdminPasswordRecovery
+                  onCancel={() => setShowRecovery(false)}
+                  onSuccess={(newPassword) => {
+                    // Nova senha já preenchida: é só confirmar o estorno
+                    setPassword(newPassword);
+                    setShowRecovery(false);
+                    setError('');
+                  }}
+                />
+              </div>
+            ) : (
             <form onSubmit={handleCancelSale} className="p-8 space-y-6">
               <div className="p-4 bg-slate-50 rounded-2xl border border-slate-100 text-body-md font-body-md text-slate-600 leading-relaxed font-semibold">
                 {isDefaultPassword 
@@ -368,11 +384,18 @@ export const SalesHistory: React.FC = () => {
 
               {error && <div className="p-3 bg-red-50 text-red-600 rounded-xl text-xs font-bold border border-red-100 flex items-center gap-2">{error}</div>}
 
+              {!isDefaultPassword && (
+                <button type="button" onClick={() => { setError(''); setShowRecovery(true); }} className="text-xs font-bold text-indigo-600 hover:text-indigo-800 underline underline-offset-2">
+                  Esqueci minha senha administrativa
+                </button>
+              )}
+
               <div className="flex gap-4 pt-2">
                 <button type="button" onClick={closeModals} className="flex-1 px-4 py-4 border-2 border-slate-200 text-slate-500 rounded-2xl hover:bg-slate-50 font-title-md text-xs uppercase tracking-wider transition-colors">Cancelar</button>
                 <button type="submit" className={`flex-1 px-4 py-4 text-white rounded-2xl font-title-md text-xs uppercase tracking-wider shadow-lg transition-all active:scale-[0.98] ${isDefaultPassword ? 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-200' : 'bg-amber-600 hover:bg-amber-700 shadow-amber-200'}`}>Estornar Pedido</button>
               </div>
             </form>
+            )}
           </div>
         </div>
       )}

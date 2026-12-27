@@ -20,6 +20,19 @@ export const supabase = createClient(
 );
 
 /**
+ * Colunas de `profiles` que o navegador pode ler.
+ *
+ * NUNCA use select('*') em profiles: a tabela guarda
+ * `admin_password_hash` (hash scrypt da senha administrativa), que não
+ * pode ir para o navegador — nem o do próprio dono. A migração
+ * 20261226_hide_admin_hash.sql revoga o SELECT dessa coluna para
+ * anon/authenticated, então select('*') passa a falhar com
+ * "permission denied". Liste sempre as colunas explicitamente.
+ */
+export const PROFILE_COLUMNS =
+  'id, email, full_name, role, subscription_status, subscription_expiry, store_name, last_seen_at, last_sale_at, created_at, updated_at, expires_at, asaas_customer_id' as const;
+
+/**
  * Headers com o JWT da sessão atual, para as rotas autenticadas da API
  * (/api/asaas/*). Sem sessão, retorna só o Content-Type e a API responde 401.
  */
