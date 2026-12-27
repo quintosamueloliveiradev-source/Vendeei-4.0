@@ -2,7 +2,7 @@ import express from 'express';
 import { timingSafeEqual, randomBytes, scrypt } from 'crypto';
 import { promisify } from 'util';
 import { createClient } from '@supabase/supabase-js';
-import { validateTelemetryPayload, toTelemetryRow, type FunnelEventName } from '../lib/telemetry';
+import { validateTelemetryPayload, toTelemetryRow, type FunnelEventName } from '../lib/telemetry.js';
 
 const app = express();
 app.use(express.json());
