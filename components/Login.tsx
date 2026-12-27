@@ -306,13 +306,18 @@ const MarqueeLogos = () => {
   );
 };
 
-export const Login: React.FC = () => {
+interface LoginProps {
+  initialSignUp?: boolean;
+  onBack?: () => void;
+}
+
+export const Login: React.FC<LoginProps> = ({ initialSignUp = false, onBack }) => {
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [storeName, setStoreName] = useState('');
-  const [isSignUp, setIsSignUp] = useState(false);
+  const [isSignUp, setIsSignUp] = useState(initialSignUp);
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const { addToast, enterDemoMode } = useStore();
@@ -562,7 +567,15 @@ export const Login: React.FC = () => {
 
       {/* RIGHT COLUMN - Auth Form */}
       <div className="w-full lg:w-[45%] flex flex-col items-center justify-center p-6 sm:p-12 relative z-10">
-        
+        {onBack && (
+          <button
+            onClick={onBack}
+            className="relative z-30 self-start w-full max-w-[460px] text-left text-sm font-bold text-slate-500 hover:text-emerald-600 transition-colors mb-6 cursor-pointer"
+          >
+            ← Voltar para a página inicial
+          </button>
+        )}
+
         {/* Only show logo on mobile, hidden on desktop since it's on the left */}
         <div className="lg:hidden flex items-center gap-2 mb-10 w-full max-w-md">
           <div className="bg-emerald-500 rounded-xl p-2 w-10 h-10 flex items-center justify-center shadow-md">
