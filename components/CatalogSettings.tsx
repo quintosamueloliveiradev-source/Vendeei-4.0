@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
-import { Save, Copy, Store, Smartphone, Loader2 } from 'lucide-react';
+import { Save, Copy, Store, Smartphone, Loader2, MessageCircle } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { buildWhatsAppUrl, isValidWhatsAppNumber } from '../lib/whatsapp';
 
 export const CatalogSettings: React.FC = () => {
   const { addToast, user } = useStore();
@@ -59,9 +60,11 @@ export const CatalogSettings: React.FC = () => {
       return value;
     }
 
-    // Remove o prefixo "+55" ou "55" se ele já existir no início para obtermos o número puro
+    // Remove o DDI "+55" só quando há dígitos demais para ser DDD+número
+    // (12/13 dígitos). Com 10/11 dígitos começando em 55, o 55 é o DDD
+    // (ex.: Santa Maria/RS) e não pode ser removido.
     let clean = allDigits;
-    if (clean.startsWith('55')) {
+    if (clean.startsWith('55') && clean.length > 11) {
       clean = clean.substring(2);
     }
 
@@ -181,13 +184,31 @@ export const CatalogSettings: React.FC = () => {
 
         <div className="space-y-3">
           <label className="block text-sm font-semibold">WhatsApp para Pedidos</label>
-          <input 
-              value={whatsapp} 
+          <input
+              value={whatsapp}
               onChange={handleWhatsappChange}
               onBlur={() => setWhatsapp(formatWhatsApp(whatsapp))}
               placeholder="+55 (00) 00000-0000"
               className="w-full p-2 border rounded-lg font-mono"
           />
+          {whatsapp.replace(/\D/g, '').length > 2 && !isValidWhatsAppNumber(whatsapp) && (
+            <p className="text-xs text-amber-700 font-semibold">
+              ⚠️ Número incompleto ou inválido — o cliente não vai conseguir enviar o pedido para este WhatsApp. Confira o DDD e o 9º dígito.
+            </p>
+          )}
+          <button
+            onClick={() => {
+              const url = buildWhatsAppUrl(whatsapp, 'Olá! Este é um teste do WhatsApp de pedidos da minha loja no Vendeei ✅ Se esta mensagem chegou neste número, os pedidos do catálogo vão cair aqui.');
+              if (url) window.open(url, '_blank');
+            }}
+            disabled={!isValidWhatsAppNumber(whatsapp)}
+            className={`w-full p-2.5 rounded-lg font-bold flex items-center justify-center gap-2 text-sm transition-all ${isValidWhatsAppNumber(whatsapp) ? 'bg-green-600 hover:bg-green-700 text-white active:scale-95' : 'bg-slate-100 text-slate-400 cursor-not-allowed'}`}
+          >
+            <MessageCircle size={16}/> Testar meu WhatsApp
+          </button>
+          <p className="text-xs text-slate-500">
+            Ao finalizar um pedido no catálogo, o cliente envia o pedido completo para este número com um toque.
+          </p>
         </div>
 
         <div className="space-y-3 pt-4 border-t border-slate-100">
