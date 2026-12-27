@@ -25,6 +25,7 @@ interface StoreContextType {
   addToast: (message: string, type?: Toast['type']) => void;
   removeToast: (id: number) => void;
   addProduct: (product: Product) => Promise<void>;
+  importProducts: (products: Product[]) => Promise<{ imported: number; failed: number }>;
   updateProduct: (product: Product) => Promise<void>;
   deleteProduct: (id: string) => Promise<void>;
   addToCart: (product: Product) => void;
@@ -580,6 +581,54 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
   };
 
+  // Importação de produtos por planilha: grava em lote, só adiciona
+  // (nunca apaga nada — diferente da restauração de backup em importData).
+  // Sem senha admin, igual ao cadastro manual de produto (addProduct).
+  const importProducts = async (newProducts: Product[]): Promise<{ imported: number; failed: number }> => {
+    if (newProducts.length === 0) return { imported: 0, failed: 0 };
+    if (isDemoMode) {
+      const updatedProducts = [...products, ...newProducts];
+      setProducts(updatedProducts);
+      localStorage.setItem('vendeei_demo_products', JSON.stringify(updatedProducts));
+      addToast(`${newProducts.length} produto(s) importado(s) (Modo Demo)`, 'success');
+      return { imported: newProducts.length, failed: 0 };
+    }
+    if (!user) return { imported: 0, failed: newProducts.length };
+
+    let imported = 0;
+    let failed = 0;
+    const succeeded: Product[] = [];
+    // Lotes de 500 para não estourar o limite da requisição.
+    for (let i = 0; i < newProducts.length; i += 500) {
+      const chunk = newProducts.slice(i, i + 500);
+      const { error } = await supabase.from('products').insert(
+        chunk.map(product => ({
+          id: product.id,
+          user_id: user.id,
+          name: product.name,
+          category: product.category,
+          price: product.price,
+          cost_price: product.costPrice,
+          stock: product.stock,
+          description: product.description,
+          image_url: product.imageUrl,
+          barcode: product.barcode
+        }))
+      );
+      if (error) {
+        console.error('Erro ao importar lote de produtos:', error);
+        failed += chunk.length;
+      } else {
+        imported += chunk.length;
+        succeeded.push(...chunk);
+      }
+    }
+    if (succeeded.length > 0) setProducts(prev => [...prev, ...succeeded]);
+    if (imported > 0) addToast(`${imported} produto(s) importado(s) com sucesso!`, 'success');
+    if (failed > 0) addToast(`${failed} produto(s) não puderam ser importados. Tente de novo.`, 'error');
+    return { imported, failed };
+  };
+
   const updateProduct = async (updatedProduct: Product) => {
     if (isDemoMode) {
       const updatedProducts = products.map(p => p.id === updatedProduct.id ? updatedProduct : p);
@@ -1124,7 +1173,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   return (
     <StoreContext.Provider value={{
       user, profile, products, sales, cart, allTimeStats, isDefaultPassword, loading, toasts,
-      addToast, removeToast, addProduct, updateProduct, deleteProduct,
+      addToast, removeToast, addProduct, importProducts, updateProduct, deleteProduct,
       addToCart, removeFromCart, updateCartQuantity, clearCart,
       clearSalesHistory: async (pw) => {
         if (isDemoMode) {

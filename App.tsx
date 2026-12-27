@@ -151,7 +151,7 @@ const MainContent: React.FC = () => {
 
   const renderView = () => {
     switch (currentView) {
-      case 'dashboard': return <Dashboard />;
+      case 'dashboard': return <Dashboard setView={setCurrentView} />;
       case 'pos': return <POS />;
       case 'inventory': return <Inventory />;
       case 'history': return <SalesHistory />;
@@ -160,9 +160,9 @@ const MainContent: React.FC = () => {
       case 'settings': return <Settings />;
       case 'admin': {
         const isMasterAdmin = user?.email === 'backup02atelietetemimos@gmail.com';
-        return isMasterAdmin ? <AdminPanel /> : <Dashboard />;
+        return isMasterAdmin ? <AdminPanel /> : <Dashboard setView={setCurrentView} />;
       }
-      default: return <Dashboard />;
+      default: return <Dashboard setView={setCurrentView} />;
     }
   };
 

@@ -2,8 +2,10 @@ import React, { useMemo, useState } from 'react';
 import { useStore } from '../context/StoreContext';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, ResponsiveContainer, Tooltip } from 'recharts';
 import { DollarSign, ShoppingBag, AlertTriangle, TrendingUp, Trophy, PieChart, Calendar, Loader2 } from 'lucide-react';
+import { OnboardingChecklist } from './OnboardingChecklist';
+import { ViewState } from '../types';
 
-export const Dashboard: React.FC = () => {
+export const Dashboard: React.FC<{ setView: (view: ViewState) => void }> = ({ setView }) => {
   const { products, sales, loading } = useStore();
   const [period, setPeriod] = useState<'today' | '7days' | 'month'>('7days');
 
@@ -153,6 +155,7 @@ export const Dashboard: React.FC = () => {
 
   return (
     <div className="space-y-5 animate-fade-in">
+      <OnboardingChecklist setView={setView} />
       <header className="border-b border-slate-200 pb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h2 className="text-xl lg:text-2xl font-bold text-slate-900 tracking-tight">Visão Geral do Negócio</h2>
