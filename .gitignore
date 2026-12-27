@@ -27,3 +27,6 @@ dist-ssr
 .env
 .env.*
 !.env.example
+
+# Temporário do teste de fumaça da API ESM
+.tmp-api-smoke-*/

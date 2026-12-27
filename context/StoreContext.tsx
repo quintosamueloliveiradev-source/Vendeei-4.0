@@ -5,6 +5,7 @@ import { INITIAL_PRODUCTS } from '../constants';
 import { supabase, getAuthHeaders, PROFILE_COLUMNS } from '../lib/supabase';
 import { hasSubscriptionAccess } from '../lib/subscription';
 import { buildCustomersCsv, buildProductsCsv, buildSalesCsv, downloadCsv, exportFileName } from '../lib/csvExport';
+import { calculateSaleTotals } from '../lib/saleTotals';
 import { User } from '@supabase/supabase-js';
 import { playOrderEnteredSound, playOrderCanceledSound } from '../services/audioService';
 
@@ -714,10 +715,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const completeSale = async (paymentMethod: Sale['paymentMethod'], discount: number, customer: Customer | null, surcharge: number) => {
     if (isDemoMode) {
-      const subtotal = cart.reduce((sum, item) => sum + (item.price * item.quantity), 0);
-      const total = Math.max(0, subtotal - discount + surcharge);
-      const costTotal = cart.reduce((sum, item) => sum + (item.costPrice * item.quantity), 0);
-      const profit = total - costTotal;
+      const { subtotal, total, profit } = calculateSaleTotals(cart, discount, surcharge);
 
       const formattedId = Date.now().toString();
 
@@ -763,10 +761,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
 
     if (!user) return null;
-    const subtotal = cart.reduce((sum, item) => sum + (item.price * item.quantity), 0);
-    const total = Math.max(0, subtotal - discount + surcharge);
-    const costTotal = cart.reduce((sum, item) => sum + (item.costPrice * item.quantity), 0);
-    const profit = total - costTotal;
+    const { subtotal, total, profit } = calculateSaleTotals(cart, discount, surcharge);
 
     const formattedId = Date.now().toString();
 

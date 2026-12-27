@@ -7,6 +7,7 @@ import { Sale } from '../types';
 import { motion } from 'motion/react';
 import { supabase } from '../lib/supabase';
 import { CustomerFormModal } from './CustomerFormModal';
+import { calculatePosTotals, finalSurchargeForMethod } from '../lib/saleTotals';
 
 export const POS: React.FC = () => {
   const { products, cart, addToCart, removeFromCart, updateCartQuantity, completeSale, addToast, user, loading } = useStore();
@@ -67,19 +68,15 @@ export const POS: React.FC = () => {
       )
     : [];
 
-  const subtotal = cart.reduce((sum, item) => sum + (item.price * item.quantity), 0);
-  
-  // Cálculo da taxa baseado no subtotal após desconto
-  const baseForTax = Math.max(0, subtotal - discount);
-  const surchargeValue = (baseForTax * (cardTaxPercent / 100));
-  
-  const total = baseForTax + surchargeValue;
-  const change = receivedAmount > total ? receivedAmount - total : 0;
+  // Totais do PDV (lib/saleTotals.ts): taxa sobre o subtotal com desconto.
+  const { subtotal, surchargeValue, total, change } = calculatePosTotals(
+    cart, discount, cardTaxPercent, receivedAmount,
+  );
 
   const handleComplete = async (method: 'credit' | 'debit' | 'cash' | 'pix') => {
     // Aplicamos a taxa apenas se for cartão (credit/debit) ou se o lojista desejar para outros
     // Neste caso, se o método for dinheiro, ignoramos a taxa informada
-    const finalSurcharge = (method === 'credit' || method === 'debit') ? surchargeValue : 0;
+    const finalSurcharge = finalSurchargeForMethod(method, surchargeValue);
     
     const saleCustomerName = selectedCustomer ? selectedCustomer.name : customerSearch.toUpperCase().trim();
     const sale = await completeSale(method, discount, selectedCustomer, finalSurcharge);
