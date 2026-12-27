@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { Users, Search, Plus, X, User, Phone, CreditCard, Pencil, Trash2, Loader2 } from 'lucide-react';
+import { Users, Search, Plus, X, User, Phone, CreditCard, Pencil, Trash2, Loader2, FileDown } from 'lucide-react';
 import { Customer } from '../types';
 import { supabase } from '../lib/supabase';
 import { useStore } from '../context/StoreContext';
 import { CustomerFormModal } from './CustomerFormModal';
 
 export const Clientes: React.FC = () => {
-  const { user, loading } = useStore();
+  const { user, loading, exportCustomersToCSV } = useStore();
   const [loadingState, setLoadingState] = useState(true);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -275,6 +275,15 @@ export const Clientes: React.FC = () => {
           <h2 className="text-xl lg:text-2xl font-bold text-slate-900 tracking-tight">Gestão de Clientes</h2>
           <p className="text-xs lg:text-sm text-slate-500 mt-0.5">Gerencie seus clientes e acompanhe histórico de compras.</p>
         </div>
+        <div className="flex items-center gap-2">
+        <button
+          onClick={() => exportCustomersToCSV(customers)}
+          title="Baixar clientes em planilha (abre no Excel)"
+          className="flex items-center gap-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 px-4 py-2 rounded-xl text-sm font-bold shadow-sm transition-all active:scale-95"
+        >
+          <FileDown size={16} />
+          <span>Exportar planilha</span>
+        </button>
         <button 
           onClick={() => {
             setEditingCustomerId(null);
@@ -288,6 +297,7 @@ export const Clientes: React.FC = () => {
           <Plus size={16} />
           <span>Novo Cliente</span>
         </button>
+        </div>
       </header>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">

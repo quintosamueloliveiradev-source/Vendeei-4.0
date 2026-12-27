@@ -4,6 +4,7 @@ import { Product, Sale, CartItem, Profile, Customer } from '../types';
 import { INITIAL_PRODUCTS } from '../constants';
 import { supabase, getAuthHeaders, PROFILE_COLUMNS } from '../lib/supabase';
 import { hasSubscriptionAccess } from '../lib/subscription';
+import { buildCustomersCsv, buildProductsCsv, buildSalesCsv, downloadCsv, exportFileName } from '../lib/csvExport';
 import { User } from '@supabase/supabase-js';
 import { playOrderEnteredSound, playOrderCanceledSound } from '../services/audioService';
 
@@ -42,7 +43,9 @@ interface StoreContextType {
   verifyAdminPassword: (password: string) => Promise<boolean>;
   resetAdminPassword: (accountPassword: string, newPw: string) => Promise<boolean>;
   importData: (data: any, password: string) => Promise<boolean>;
-  exportSalesToCSV: () => void;
+  exportSalesToCSV: (salesToExport?: Sale[]) => void;
+  exportProductsToCSV: () => void;
+  exportCustomersToCSV: (customers: Customer[]) => void;
   signOut: () => Promise<void>;
   checkSubscription: () => boolean;
   isDemoMode: boolean;
@@ -1022,38 +1025,25 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
   };
 
-  const exportSalesToCSV = () => {
-    if (sales.length === 0) return addToast('Sem vendas para exportar', 'error');
-    const headers = ['ID', 'Data', 'Cliente', 'Itens', 'Subtotal', 'Desconto', 'Taxa/Acrescimo', 'Total', 'Lucro', 'Metodo', 'Status'];
-    const rows = sales.map(s => {
-      const itemsList = s.items.map(i => `${i.quantity}x ${i.name}`).join(' | ');
-      return [
-        s.id, 
-        new Date(s.timestamp).toLocaleString('pt-BR'), 
-        s.customerName || 'Consumidor Final',
-        itemsList,
-        s.subtotal.toFixed(2).replace('.', ','), 
-        s.discount.toFixed(2).replace('.', ','), 
-        s.surcharge.toFixed(2).replace('.', ','), 
-        s.total.toFixed(2).replace('.', ','), 
-        s.profit.toFixed(2).replace('.', ','),
-        s.paymentMethod.toUpperCase(), 
-        s.status === 'completed' ? 'CONCLUÍDO' : 'ESTORNADO'
-      ];
-    });
+  // Exportação em planilha (CSV Excel pt-BR): leitura dos dados já
+  // carregados da própria loja, sem senha administrativa.
+  const exportProductsToCSV = () => {
+    if (products.length === 0) return addToast('Sem produtos para exportar', 'error');
+    downloadCsv(exportFileName('produtos', profile?.store_name), buildProductsCsv(products));
+    addToast(`Planilha de produtos baixada (${products.length} itens)`, 'success');
+  };
 
-    const csvContent = [headers, ...rows].map(e => e.join(";")).join("\n");
-    const bom = '\uFEFF';
-    const blob = new Blob([bom + csvContent], { type: 'text/csv;charset=utf-8;' });
-    const link = document.createElement("a");
-    const url = URL.createObjectURL(blob);
-    link.setAttribute("href", url);
-    link.setAttribute("download", `relatorio_vendas_${new Date().toISOString().split('T')[0]}.csv`);
-    link.style.visibility = 'hidden';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+  const exportCustomersToCSV = (customers: Customer[]) => {
+    if (customers.length === 0) return addToast('Sem clientes para exportar', 'error');
+    downloadCsv(exportFileName('clientes', profile?.store_name), buildCustomersCsv(customers));
+    addToast(`Planilha de clientes baixada (${customers.length} itens)`, 'success');
+  };
+
+  const exportSalesToCSV = (salesToExport?: Sale[]) => {
+    const list = salesToExport ?? sales;
+    if (list.length === 0) return addToast('Sem vendas para exportar neste período', 'error');
+    downloadCsv(exportFileName('vendas', profile?.store_name), buildSalesCsv(list));
+    addToast(`Planilha de vendas baixada (${list.length} itens)`, 'success');
   };
 
   const updateAdminPassword = async (currentPw: string, newPw: string) => {
@@ -1256,7 +1246,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           setLoading(false);
         }
       },
-      resetSystem, updateAdminPassword, verifyAdminPassword, resetAdminPassword, exportSalesToCSV,
+      resetSystem, updateAdminPassword, verifyAdminPassword, resetAdminPassword, exportSalesToCSV, exportProductsToCSV, exportCustomersToCSV,
       isDemoMode, enterDemoMode
     }}>
       {children}
