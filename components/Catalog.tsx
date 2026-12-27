@@ -1,8 +1,20 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Search, ShoppingBag, Plus, Minus, X, Trash2, ChevronRight, Store, QrCode, Copy, Check } from 'lucide-react';
+import { Search, ShoppingBag, Plus, Minus, X, Trash2, ChevronRight, Store, QrCode, Copy, Check, MessageCircle, CheckCircle2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { Product } from '../types';
+import { buildOrderWhatsAppMessage, buildWhatsAppUrl, formatBRL, OrderMessageItem } from '../lib/whatsapp';
+
+// Resumo do pedido confirmado pelo servidor (itens/total do banco), usado na
+// tela de confirmação e na mensagem de WhatsApp para a loja.
+interface ConfirmedOrder {
+  orderId: string;
+  expiresAt: string | null;
+  items: OrderMessageItem[];
+  total: number;
+  storeName: string;
+  whatsappNumber: string;
+}
 
 interface CartItem extends Product {
   quantity: number;
@@ -46,7 +58,9 @@ export const Catalog: React.FC = () => {
   const [randomCents, setRandomCents] = useState(0);
   const [orderId, setOrderId] = useState<string | null>(null);
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
-  const [checkoutStep, setCheckoutStep] = useState<'cart' | 'pix_instructions'>('cart');
+  const [checkoutStep, setCheckoutStep] = useState<'cart' | 'pix_instructions' | 'confirmation'>('cart');
+  const [confirmedOrder, setConfirmedOrder] = useState<ConfirmedOrder | null>(null);
+  const [whatsappOpened, setWhatsappOpened] = useState(false);
   const [stepCheckout, setStepCheckout] = useState<'phone_check' | 'complete_form' | 'ready_to_buy'>('phone_check');
   const [isExistingCustomer, setIsExistingCustomer] = useState(false);
   const [recognizedFirstName, setRecognizedFirstName] = useState('');
@@ -338,10 +352,24 @@ export const Catalog: React.FC = () => {
       const responseData = await response.json();
       const newOrderId = responseData.orderId;
       const orderExpiresAt = responseData.expiresAt;
-      
+
       setOrderId(newOrderId);
       setExpiresAt(orderExpiresAt || null);
-      return newOrderId;
+
+      // Itens/total confirmados pelo servidor; o carrinho local é só
+      // fallback se a API antiga não devolver o resumo.
+      const summary: ConfirmedOrder = {
+        orderId: newOrderId,
+        expiresAt: orderExpiresAt || null,
+        items: Array.isArray(responseData.order?.items) && responseData.order.items.length > 0
+          ? responseData.order.items
+          : cart.map(i => ({ name: i.name, quantity: i.quantity, price: i.price })),
+        total: typeof responseData.order?.total === 'number' ? responseData.order.total : finalTotalWithCents,
+        storeName: responseData.store?.name || '',
+        whatsappNumber: responseData.store?.whatsappNumber || whatsappNumber
+      };
+      setConfirmedOrder(summary);
+      return summary;
     } catch (err: any) {
       console.error('Erro ao salvar pedido via API:', err);
       const msg = err.message || '';
@@ -402,6 +430,8 @@ export const Catalog: React.FC = () => {
       // Limpa as variáveis do pedido localmente
       setOrderId(null);
       setExpiresAt(null);
+      setConfirmedOrder(null);
+      setWhatsappOpened(false);
       
       if (action === 'full') {
         setCart([]);
@@ -411,57 +441,66 @@ export const Catalog: React.FC = () => {
     }
   };
 
+  // Monta o link wa.me do pedido a partir do resumo confirmado pelo servidor.
+  // Retorna null quando a loja não configurou um WhatsApp válido — nesse caso
+  // a confirmação segue normal, sem botão quebrado.
+  const orderWhatsAppUrl = (summary: ConfirmedOrder): string | null => {
+    const message = buildOrderWhatsAppMessage({
+      orderId: summary.orderId,
+      storeName: summary.storeName || null,
+      customerName: `${customerName} ${customerLastName}`.trim(),
+      customerPhone,
+      customerEmail,
+      deliveryType,
+      address,
+      number,
+      neighborhood,
+      reference,
+      paymentMethod,
+      changeFor,
+      items: summary.items,
+      total: summary.total,
+      pixExpiresAt: paymentMethod === 'pix' ? summary.expiresAt : null
+    });
+    return buildWhatsAppUrl(summary.whatsappNumber, message);
+  };
+
+  const finishOrder = () => {
+    setCart([]);
+    setIsCartOpen(false);
+    resetCustomerForm();
+    setOrderId(null);
+    setExpiresAt(null);
+    setConfirmedOrder(null);
+    setWhatsappOpened(false);
+    setCheckoutStep('cart');
+  };
+
   const sendWhatsAppOrder = async () => {
-    const id = await saveOrder();
-    if (!id) return;
+    const summary = await saveOrder();
+    if (!summary) return;
 
-    const cleanPhone = whatsappNumber.replace(/\D/g, ''); 
-    
-    if (!cleanPhone || cleanPhone === '5511999999999' || cleanPhone.length < 10) {
-        alert('O número de WhatsApp da loja não está configurado corretamente.');
-        return;
-    }
-
-    const fullName = `${customerName} ${customerLastName}`.trim();
-
-    const addressStr = deliveryType === 'delivery' 
-        ? `\n*Endereço:* ${address}, ${number} - ${neighborhood}${reference ? ` (${reference})` : ''}` 
-        : '';
-    
-    const paymentStr = paymentMethod === 'cash' 
-        ? `Dinheiro${changeFor ? ` (Troco para R$ ${changeFor})` : ''}`
-        : paymentMethod === 'pix' ? 'Pix (Aguardando comprovante)' : 'Cartão';
-
-    const message = `*🛍️ NOVO PEDIDO #${id} - Vendeei*\n` +
-      `--------------------------------\n` +
-      `*Cliente:* ${fullName}\n` +
-      (customerPhone ? `*Telefone:* ${customerPhone}\n` : '') +
-      (customerEmail ? `*E-mail:* ${customerEmail}\n` : '') +
-      `*Entrega:* ${deliveryType === 'pickup' ? 'Retirada no Balcão' : 'Entrega em Casa'}` +
-      `${addressStr}\n` +
-      `--------------------------------\n` +
-      `*ITENS DO PEDIDO:*\n` +
-      cart.map(i => `• ${i.quantity}x ${i.name} (R$ ${(i.price * i.quantity).toFixed(2)})`).join('\n') +
-      `\n--------------------------------\n` +
-      `*Total:* R$ ${finalTotalWithCents.toFixed(2)}\n` +
-      `*Forma de Pagamento:* ${paymentStr}`;
-
-    const whatsappUrl = `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodeURIComponent(message)}`;
-    
     if (paymentMethod === 'pix') {
+      // Pix: primeiro paga/copia a chave; o envio do pedido completo +
+      // comprovante acontece no botão da tela de instruções.
       pixFoiCopiadoRef.current = false;
       setPixCopiado(false);
       setAvisoPix('');
       setCheckoutStep('pix_instructions');
-    } else {
-      window.open(whatsappUrl, '_blank');
-      // Limpa o carrinho e fecha
-      setCart([]);
-      setIsCartOpen(false);
-      resetCustomerForm();
-      setOrderId(null);
-      setExpiresAt(null);
+      return;
     }
+
+    // Tenta abrir o WhatsApp direto, mas a tela de confirmação fica como
+    // caminho garantido: se o navegador bloquear o popup (comum depois de
+    // uma chamada assíncrona, principalmente no Safari), o botão grande
+    // "Enviar pedido no WhatsApp" resolve com um toque.
+    const url = orderWhatsAppUrl(summary);
+    let opened = false;
+    if (url) {
+      opened = window.open(url, '_blank') !== null;
+    }
+    setWhatsappOpened(opened);
+    setCheckoutStep('confirmation');
   };
 
   const sendPixProof = () => {
@@ -469,27 +508,14 @@ export const Catalog: React.FC = () => {
       setAvisoPix('Atenção: Você precisa clicar em "Copiar Chave Pix" antes de enviar o comprovante.');
       return;
     }
-    if (!orderId) return;
-    const cleanPhone = whatsappNumber.replace(/\D/g, '');
-    const expiryDate = expiresAt ? new Date(expiresAt) : new Date(Date.now() + 30 * 60 * 1000);
-    const formattedExpirationTime = expiryDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const fullName = `${customerName} ${customerLastName}`.trim();
-
-    const proofMessage = `\u2705 *AGUARDANDO COMPROVANTE*\n` +
-      `*Pedido:* #${orderId}\n` +
-      `*Cliente:* ${fullName}\n` +
-      `*Valor à Pagar:* R$ ${finalTotalWithCents.toFixed(2)}\n\n` +
-      `Envie o comprovante antes das *${formattedExpirationTime}* para evitar cancelamento automático do seu pedido.`;
-      
-    window.open(`https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodeURIComponent(proofMessage)}`, '_blank');
-    
-    // Finaliza o fluxo
-    setCart([]);
-    setIsCartOpen(false);
-    resetCustomerForm();
-    setOrderId(null);
-    setExpiresAt(null);
-    setCheckoutStep('cart');
+    if (!confirmedOrder) return;
+    // Manda o pedido COMPLETO (itens, total, cliente) junto do aviso de
+    // comprovante — antes ia só "aguardando comprovante", sem os itens.
+    const url = orderWhatsAppUrl(confirmedOrder);
+    if (url) {
+      window.open(url, '_blank');
+    }
+    finishOrder();
   };
 
   return (
@@ -557,11 +583,13 @@ export const Catalog: React.FC = () => {
             <div className="bg-white w-full max-w-sm h-full overflow-y-auto p-6 animate-slide-in-right">
                 <div className="flex justify-between items-center mb-6">
                     <h2 className="text-lg font-bold">
-                        {checkoutStep === 'cart' ? 'Seu Pedido' : 'Pagamento Pix'}
+                        {checkoutStep === 'cart' ? 'Seu Pedido' : checkoutStep === 'confirmation' ? 'Pedido Registrado' : 'Pagamento Pix'}
                     </h2>
                     <button onClick={() => {
                         if (checkoutStep === 'pix_instructions') {
                             handleCancelarPedidoAtual('full');
+                        } else if (checkoutStep === 'confirmation') {
+                            finishOrder();
                         } else {
                             setIsCartOpen(false);
                             setCheckoutStep('cart');
@@ -795,6 +823,66 @@ export const Catalog: React.FC = () => {
                         )}
                     </div>
                   </>
+                ) : checkoutStep === 'confirmation' && confirmedOrder ? (
+                  <div className="space-y-6 animate-fade-in py-4">
+                    <div className="text-center space-y-2">
+                      <div className="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto">
+                        <CheckCircle2 size={32} />
+                      </div>
+                      <h3 className="font-bold text-lg">Pedido registrado!</h3>
+                      <p className="text-sm text-slate-500">
+                        Pedido <span className="font-bold text-slate-700">#{confirmedOrder.orderId}</span>
+                        {confirmedOrder.storeName ? <> na <span className="font-bold text-slate-700">{confirmedOrder.storeName}</span></> : null}
+                        {' '}· Total <span className="font-bold text-emerald-600">{formatBRL(confirmedOrder.total)}</span>
+                      </p>
+                    </div>
+
+                    <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 space-y-1.5 text-left">
+                      {confirmedOrder.items.map((item, idx) => (
+                        <div key={idx} className="flex justify-between text-sm">
+                          <span className="text-slate-700">{item.quantity}x {item.name}</span>
+                          <span className="font-semibold text-slate-800">{formatBRL(item.price * item.quantity)}</span>
+                        </div>
+                      ))}
+                    </div>
+
+                    {orderWhatsAppUrl(confirmedOrder) ? (
+                      <div className="space-y-3">
+                        <p className="text-sm text-slate-600 text-center">
+                          {whatsappOpened
+                            ? 'Abrimos o WhatsApp da loja com seu pedido pronto — é só enviar por lá. Se não abriu, toque no botão abaixo.'
+                            : 'Falta um toque: envie o pedido para o WhatsApp da loja para ela receber na hora.'}
+                        </p>
+                        <a
+                          href={orderWhatsAppUrl(confirmedOrder) as string}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="w-full py-4 bg-green-600 hover:bg-green-700 text-white rounded-2xl font-bold flex items-center justify-center gap-2 transition-all shadow-lg shadow-green-200 active:scale-95"
+                        >
+                          <MessageCircle size={20} />
+                          {whatsappOpened ? 'Abrir WhatsApp novamente' : 'Enviar pedido no WhatsApp'}
+                        </a>
+                        <button
+                          onClick={finishOrder}
+                          className="w-full py-2 text-slate-400 hover:text-slate-600 font-medium text-xs text-center transition-colors"
+                        >
+                          Concluir
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        <p className="text-sm text-slate-600 text-center">
+                          Seu pedido já está registrado no sistema da loja. Ela entrará em contato pelo telefone informado.
+                        </p>
+                        <button
+                          onClick={finishOrder}
+                          className="w-full py-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-bold flex items-center justify-center gap-2 transition-all active:scale-95"
+                        >
+                          Concluir
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 ) : (
                   <div className="space-y-6 animate-fade-in py-4">
                     <div className="text-center space-y-2">
@@ -808,7 +896,7 @@ export const Catalog: React.FC = () => {
                     <div className="bg-slate-50 p-5 rounded-2xl border-2 border-slate-100 space-y-4">
                       <div className="space-y-1">
                         <p className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Valor Exato</p>
-                        <p className="text-2xl font-black text-emerald-600">R$ {finalTotalWithCents.toFixed(2)}</p>
+                        <p className="text-2xl font-black text-emerald-600">{formatBRL(confirmedOrder?.total ?? finalTotalWithCents)}</p>
                         <div className="bg-amber-50 p-3 rounded-xl border border-amber-100">
                           <p className="text-xs text-amber-800 font-medium leading-relaxed">
                             <span className="font-bold">Atenção:</span> Para sua segurança e nossa agilidade, realize o pagamento com este <span className="font-bold underline">valor exato</span>.
@@ -864,17 +952,32 @@ export const Catalog: React.FC = () => {
                         </div>
                       )}
 
-                      <button 
-                        onClick={sendPixProof}
-                        disabled={!pixFoiCopiadoRef.current && !pixCopiado}
-                        className={`w-full py-4 rounded-2xl font-bold flex items-center justify-center gap-2 transition-all duration-200 ${
-                          (pixFoiCopiadoRef.current || pixCopiado) 
-                            ? 'bg-green-600 text-white hover:bg-green-700 shadow-lg shadow-green-200 cursor-pointer transform active:scale-98' 
-                            : 'bg-gray-200 text-gray-400 cursor-not-allowed opacity-60 border border-gray-300'
-                        }`}
-                      >
-                        <span>Enviar Comprovante</span> <ChevronRight size={18}/>
-                      </button>
+                      {confirmedOrder && !orderWhatsAppUrl(confirmedOrder) ? (
+                        <>
+                          <p className="text-sm text-slate-600 text-center">
+                            Seu pedido já está registrado no sistema da loja. Após pagar, guarde o comprovante — a loja entrará em contato pelo telefone informado.
+                          </p>
+                          <button
+                            onClick={finishOrder}
+                            className="w-full py-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-bold flex items-center justify-center gap-2 transition-all active:scale-95"
+                          >
+                            Concluir
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          onClick={sendPixProof}
+                          disabled={!pixFoiCopiadoRef.current && !pixCopiado}
+                          className={`w-full py-4 rounded-2xl font-bold flex items-center justify-center gap-2 transition-all duration-200 ${
+                            (pixFoiCopiadoRef.current || pixCopiado)
+                              ? 'bg-green-600 text-white hover:bg-green-700 shadow-lg shadow-green-200 cursor-pointer transform active:scale-98'
+                              : 'bg-gray-200 text-gray-400 cursor-not-allowed opacity-60 border border-gray-300'
+                          }`}
+                        >
+                          <MessageCircle size={20} />
+                          <span>Enviar pedido e comprovante no WhatsApp</span> <ChevronRight size={18}/>
+                        </button>
+                      )}
 
                       <button 
                         onClick={() => handleCancelarPedidoAtual('full')}

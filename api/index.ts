@@ -514,6 +514,20 @@ app.post('/api/catalog/order', rateLimit({ scope: 'catalog-order', max: 10 }), a
       return res.status(400).json({ success: false, message: 'Catálogo fechado no momento.' });
     }
     const pixRule = settingsRow?.value?.pix_rule || 'valor_real';
+    const storeWhatsapp = settingsRow?.value?.whatsapp_number || '';
+
+    // Nome da loja para a mensagem de confirmação (best-effort).
+    let storeName = '';
+    try {
+      const { data: profileRow } = await supabaseClient
+        .from('profiles')
+        .select('store_name')
+        .eq('id', storeId)
+        .maybeSingle();
+      storeName = profileRow?.store_name || '';
+    } catch {
+      storeName = '';
+    }
 
     // Produtos reais da loja — preço/custo/nome/estoque do banco, nunca do cliente
     const productIds = [...qtyById.keys()];
@@ -737,10 +751,24 @@ app.post('/api/catalog/order', rateLimit({ scope: 'catalog-order', max: 10 }), a
       throw itemsError;
     }
 
+    // Resumo confirmado pelo servidor: a tela de confirmação e a mensagem
+    // de WhatsApp usam estes itens/valores (do banco), não o carrinho local.
     return res.json({
       success: true,
       orderId,
-      expiresAt
+      expiresAt,
+      order: {
+        id: orderId,
+        items: lines.map((line) => ({ name: line.name, quantity: line.quantity, price: line.price })),
+        subtotal: Number(total.toFixed(2)),
+        total: finalTotalWithCents,
+        paymentMethod,
+        customerName: saleCustomerName
+      },
+      store: {
+        name: storeName,
+        whatsappNumber: storeWhatsapp
+      }
     });
 
   } catch (error: any) {
