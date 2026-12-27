@@ -2,6 +2,7 @@ import express from 'express';
 import { timingSafeEqual, randomBytes, scrypt } from 'crypto';
 import { promisify } from 'util';
 import { createClient } from '@supabase/supabase-js';
+import { validateTelemetryPayload, toTelemetryRow, type FunnelEventName } from '../lib/telemetry';
 
 const app = express();
 app.use(express.json());
@@ -154,6 +155,66 @@ function normalizePhone(value?: string): string {
   return digits;
 }
 
+// ---------------------------------------------------------------------------
+// Telemetria (monitoramento de erros + funil cadastro→trial→pagante).
+// Fail-soft absoluto: sem a tabela (antes da migração 20261227_telemetry)
+// ou com qualquer erro, a gravação falha em silêncio e NADA quebra para o
+// lojista. Payload validado/sanitizado em lib/telemetry.ts; user_id vem
+// do JWT quando logado, nunca do corpo da requisição.
+// ---------------------------------------------------------------------------
+async function insertTelemetry(
+  kind: 'event' | 'error',
+  name: string,
+  userId: string | null,
+  extra?: { props?: Record<string, string | number | boolean>; route?: string },
+): Promise<void> {
+  try {
+    if (!supabaseClient) return;
+    const payload = validateTelemetryPayload({ kind, name, ...extra });
+    if (!payload) return;
+    await supabaseClient.from('telemetry_events').insert([toTelemetryRow(payload, userId)]);
+  } catch {
+    // Silêncio proposital: telemetria não pode derrubar fluxo nenhum.
+  }
+}
+
+function trackServerEvent(
+  name: FunnelEventName,
+  userId: string | null,
+  props?: Record<string, string | number | boolean>,
+): void {
+  void insertTelemetry('event', name, userId, { props });
+}
+
+app.post('/api/telemetry', rateLimit({ scope: 'telemetry', max: 60 }), async (req, res) => {
+  try {
+    const payload = validateTelemetryPayload(req.body);
+    if (!payload) {
+      return res.status(400).json({ success: false, message: 'Payload de telemetria inválido.' });
+    }
+    // Autenticação opcional: visitante (landing/cadastro) também conta
+    // no funil; logado, o user_id vem do JWT validado.
+    let userId: string | null = null;
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    if (token && supabaseClient) {
+      const { data } = await supabaseClient.auth.getUser(token).catch(() => ({ data: null }));
+      userId = data?.user?.id || null;
+    }
+    if (supabaseClient) {
+      // Erro aqui (ex.: tabela ainda não criada) não vira erro para o
+      // cliente: responde sucesso e segue a vida.
+      await supabaseClient
+        .from('telemetry_events')
+        .insert([toTelemetryRow(payload, userId)])
+        .then(undefined, () => undefined);
+    }
+    return res.json({ success: true });
+  } catch {
+    return res.json({ success: true });
+  }
+});
+
 // Rota de Health Check
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', serverTime: new Date().toISOString() });
@@ -295,6 +356,7 @@ app.post('/api/asaas/create-pix', requireAuth, rateLimit({ scope: 'create-pix', 
 
     const qrCodeData = await qrCodeResponse.json();
     console.log('QR Code Pix e Payload gerados com sucesso!');
+    trackServerEvent('pix_generated', authUser.id);
 
     return res.json({
       success: true,
@@ -751,6 +813,8 @@ app.post('/api/catalog/order', rateLimit({ scope: 'catalog-order', max: 10 }), a
       throw itemsError;
     }
 
+    trackServerEvent('catalog_order_placed', storeId, { payment_method: paymentMethod });
+
     // Resumo confirmado pelo servidor: a tela de confirmação e a mensagem
     // de WhatsApp usam estes itens/valores (do banco), não o carrinho local.
     return res.json({
@@ -1118,6 +1182,8 @@ app.post('/api/asaas/webhook', async (req, res) => {
       }
 
       console.log(`Sucesso na ativação do usuário: ${userId}.`);
+      // Fonte confiável do funil: pagamento confirmado no Asaas.
+      trackServerEvent('subscription_paid', userId);
     }
     return res.status(200).json({ received: true });
   } catch (error: any) {

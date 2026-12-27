@@ -35,6 +35,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import { Profile } from '../types';
 import { supabase, PROFILE_COLUMNS } from '../lib/supabase';
+import { AdminMonitoring } from './AdminMonitoring';
 
 export const AdminPanel: React.FC = () => {
   const { user, profile, addToast } = useStore();
@@ -42,7 +43,7 @@ export const AdminPanel: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'users' | 'settings'>('users');
+  const [activeTab, setActiveTab] = useState<'users' | 'monitoring' | 'settings'>('users');
   const [filterType, setFilterType] = useState<'all' | 'inactive' | 'expiring' | 'pro'>('all');
   const [pricing, setPricing] = useState({ price: 14.90, announcement: '' });
   const [selectedUser, setSelectedUser] = useState<Profile | null>(null);
@@ -296,6 +297,12 @@ export const AdminPanel: React.FC = () => {
           >
             Usuários
           </button>
+          <button
+            onClick={() => setActiveTab('monitoring')}
+            className={`px-4 py-2 rounded-xl text-xs font-title-md uppercase font-semibold tracking-wider transition-all ${activeTab === 'monitoring' ? 'bg-primary text-white shadow-lg' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'}`}
+          >
+            Monitoramento
+          </button>
           <button 
             onClick={() => setActiveTab('settings')}
             className={`px-4 py-2 rounded-xl text-xs font-title-md uppercase font-semibold tracking-wider transition-all ${activeTab === 'settings' ? 'bg-primary text-white shadow-lg' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'}`}
@@ -312,7 +319,9 @@ export const AdminPanel: React.FC = () => {
         </div>
       </div>
 
-      {activeTab === 'users' ? (
+      {activeTab === 'monitoring' ? (
+        <AdminMonitoring />
+      ) : activeTab === 'users' ? (
         <>
           {/* Stats Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">

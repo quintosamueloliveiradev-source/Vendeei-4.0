@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { trackEvent } from '../lib/monitoring';
 import {
   Store,
   ShoppingCart,
@@ -95,6 +96,10 @@ const faqs = [
 ];
 
 export const Landing: React.FC<LandingProps> = ({ onSignUp, onLogin }) => {
+  useEffect(() => {
+    trackEvent('landing_view', { once: true });
+  }, []);
+
   return (
     <div className="min-h-screen bg-[#f8fafc] font-sans text-slate-800 relative overflow-hidden">
       {/* Fundo decorativo, mesmo clima da tela de login */}

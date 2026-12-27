@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
+import { trackEvent } from '../lib/monitoring';
 import { useStore } from '../context/StoreContext';
 import { LogIn, UserPlus, Info, BarChart3, Store, ShieldCheck, Mail, Lock, Eye, EyeOff, Check, ArrowRight, Loader2, LogOut, LayoutDashboard, ShoppingCart, Package, Leaf, Hexagon, CircleDashed, SquareDashed, Sprout, Grid, ArrowUpRight, Sun, Home, Wheat, Layers, Coffee, Flame, Heart, ShoppingBag, Crown, Power, Zap } from 'lucide-react';
 import { motion, animate, AnimatePresence } from 'motion/react';
@@ -322,6 +323,11 @@ export const Login: React.FC<LoginProps> = ({ initialSignUp = false, onBack }) =
   const [showPassword, setShowPassword] = useState(false);
   const { addToast, enterDemoMode } = useStore();
 
+  // Funil: abriu o formulário de cadastro (uma vez por sessão).
+  useEffect(() => {
+    if (isSignUp) trackEvent('signup_started', { once: true });
+  }, [isSignUp]);
+
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
@@ -358,6 +364,10 @@ export const Login: React.FC<LoginProps> = ({ initialSignUp = false, onBack }) =
           }
         }
 
+        // Conta criada = cadastro concluído e trial de 7 dias iniciado
+        // (o perfil nasce em trial pelo trigger do banco).
+        trackEvent('signup_completed');
+        trackEvent('trial_started');
         addToast('Conta criada com sucesso! Redirecionando...', 'success');
         navigate('/dashboard');
       } else {
