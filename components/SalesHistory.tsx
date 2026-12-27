@@ -157,8 +157,8 @@ export const SalesHistory: React.FC = () => {
           <h2 className="text-xl font-semibold font-sans text-slate-800">Histórico de Movimentação</h2>
           <p className="text-sm font-sans text-slate-500">Consulte vendas, estorne pagamentos e gere relatórios.</p>
         </div>
-        <button onClick={exportSalesToCSV} className="flex items-center gap-2 px-3 py-1.5 bg-slate-800 text-white rounded-lg hover:bg-slate-700 transition-all shadow-sm font-sans font-medium text-xs uppercase tracking-wider active:scale-95">
-          <FileDown size={14} className="text-emerald-400" /> Relatório CSV
+        <button onClick={() => exportSalesToCSV(filteredSales)} title="Baixar as vendas do período filtrado em planilha (abre no Excel)" className="flex items-center gap-2 px-3 py-1.5 bg-slate-800 text-white rounded-lg hover:bg-slate-700 transition-all shadow-sm font-sans font-medium text-xs uppercase tracking-wider active:scale-95">
+          <FileDown size={14} className="text-emerald-400" /> Exportar planilha
         </button>
       </header>
 

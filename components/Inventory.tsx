@@ -1,11 +1,11 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
 import { Product } from '../types';
-import { Plus, Search, Edit2, Trash2, X, Box, Image as ImageIcon, Filter, ChevronDown, ChevronUp, DollarSign, Tag, Archive, AlertCircle, Barcode, Loader2, FileSpreadsheet } from 'lucide-react';
+import { Plus, Search, Edit2, Trash2, X, Box, Image as ImageIcon, Filter, ChevronDown, ChevronUp, DollarSign, Tag, Archive, AlertCircle, Barcode, Loader2, FileSpreadsheet, FileDown } from 'lucide-react';
 import { ProductImportModal } from './ProductImportModal';
 
 export const Inventory: React.FC = () => {
-  const { products, deleteProduct, addProduct, updateProduct, loading } = useStore();
+  const { products, deleteProduct, addProduct, updateProduct, loading, exportProductsToCSV } = useStore();
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(() => {
     return sessionStorage.getItem('inventory_modal_open') === 'true';
@@ -127,6 +127,9 @@ export const Inventory: React.FC = () => {
         <div className="flex items-center gap-2">
           <button onClick={() => setIsImportOpen(true)} className="flex items-center gap-1.5 bg-white border border-emerald-200 text-emerald-700 px-4 py-1.5 rounded-lg text-sm font-sans font-medium hover:bg-emerald-50 transition-all shadow-sm active:scale-95">
             <FileSpreadsheet size={16} /> Importar planilha
+          </button>
+          <button onClick={exportProductsToCSV} title="Baixar produtos e estoque em planilha (abre no Excel)" className="flex items-center gap-1.5 bg-white border border-slate-200 text-slate-700 px-4 py-1.5 rounded-lg text-sm font-sans font-medium hover:bg-slate-50 transition-all shadow-sm active:scale-95">
+            <FileDown size={16} /> Exportar planilha
           </button>
           <button onClick={() => { setFormData({ name: '', category: '', price: 0, costPrice: 0, stock: 0, description: '', imageUrl: '', barcode: '' }); setIsEditing(false); setIsModalOpen(true); }} className="flex items-center gap-1.5 bg-emerald-600 text-white px-4 py-1.5 rounded-lg text-sm font-sans font-medium hover:bg-emerald-700 transition-all shadow-sm active:scale-95">
             <Plus size={16} /> Novo Produto

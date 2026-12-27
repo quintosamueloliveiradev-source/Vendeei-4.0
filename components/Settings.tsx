@@ -19,11 +19,13 @@ import {
   Calendar, 
   Sparkles, 
   AlertCircle,
-  Loader2
+  Loader2,
+  FileSpreadsheet
 } from 'lucide-react';
+import { slugifyStoreName } from '../lib/csvExport';
 
 export const Settings: React.FC = () => {
-  const { products, sales, importData, resetSystem, updateAdminPassword, isDefaultPassword, profile, addToast, loading } = useStore();
+  const { products, sales, importData, resetSystem, updateAdminPassword, isDefaultPassword, profile, addToast, loading, exportProductsToCSV, exportSalesToCSV } = useStore();
   const fileInputRef = useRef<HTMLInputElement>(null);
   
   const [modalType, setModalType] = useState<'restore' | 'reset' | 'reset-initial' | null>(null);
@@ -91,7 +93,8 @@ export const Settings: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `vendeei-backup-${new Date().toISOString().split('T')[0]}.json`;
+    const slug = slugifyStoreName(profile?.store_name);
+    a.download = `vendeei-backup${slug ? `-${slug}` : ''}-${new Date().toISOString().split('T')[0]}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -382,21 +385,41 @@ export const Settings: React.FC = () => {
                   <Save size={20} />
                 </div>
                 <div>
-                  <h3 className="text-base font-semibold text-slate-800">Manutenção de Banco de Dados</h3>
-                  <p className="text-xs text-slate-500">Exporte ou monte backups integrados dos seus dados</p>
+                  <h3 className="text-base font-semibold text-slate-800">Exportação e Backup dos seus dados</h3>
+                  <p className="text-xs text-slate-500">Seus dados são seus: baixe quando quiser, sem senha.</p>
                 </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <button onClick={handleExportBackup} className="flex items-center justify-center gap-2.5 bg-slate-900 text-white p-4 rounded-xl hover:bg-slate-800 transition-all shadow-md active:scale-[0.99]">
-                  <Download size={18} className="text-blue-400" />
-                  <span className="font-bold text-xs uppercase tracking-wider">Exportar Backup</span>
-                </button>
 
-                <button onClick={() => fileInputRef.current?.click()} className="flex items-center justify-center gap-2.5 bg-white border border-slate-300 text-slate-700 p-4 rounded-xl hover:border-emerald-500 hover:text-emerald-600 transition-all shadow-sm active:scale-[0.99]">
-                  <Upload size={18} className="text-slate-500" />
-                  <span className="font-bold text-xs uppercase tracking-wider">Importar Backup</span>
-                </button>
-                <input type="file" ref={fileInputRef} onChange={handleFileChange} accept=".json" className="hidden" />
+              <div className="space-y-2">
+                <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Planilhas para abrir no Excel</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <button onClick={exportProductsToCSV} className="flex items-center justify-center gap-2.5 bg-white border border-emerald-200 text-emerald-700 p-4 rounded-xl hover:bg-emerald-50 transition-all shadow-sm active:scale-[0.99]">
+                    <FileSpreadsheet size={18} />
+                    <span className="font-bold text-xs uppercase tracking-wider">Produtos e Estoque</span>
+                  </button>
+                  <button onClick={() => exportSalesToCSV()} className="flex items-center justify-center gap-2.5 bg-white border border-emerald-200 text-emerald-700 p-4 rounded-xl hover:bg-emerald-50 transition-all shadow-sm active:scale-[0.99]">
+                    <FileSpreadsheet size={18} />
+                    <span className="font-bold text-xs uppercase tracking-wider">Vendas (todas)</span>
+                  </button>
+                </div>
+                <p className="text-xs text-slate-500">A planilha de clientes fica na tela de Clientes, e a de vendas por período, no Histórico. A de produtos usa o mesmo formato da importação: dá para editar no Excel e reimportar.</p>
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-slate-100">
+                <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Backup completo para restaurar depois</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <button onClick={handleExportBackup} className="flex items-center justify-center gap-2.5 bg-slate-900 text-white p-4 rounded-xl hover:bg-slate-800 transition-all shadow-md active:scale-[0.99]">
+                    <Download size={18} className="text-blue-400" />
+                    <span className="font-bold text-xs uppercase tracking-wider">Baixar Backup</span>
+                  </button>
+
+                  <button onClick={() => fileInputRef.current?.click()} className="flex items-center justify-center gap-2.5 bg-white border border-slate-300 text-slate-700 p-4 rounded-xl hover:border-emerald-500 hover:text-emerald-600 transition-all shadow-sm active:scale-[0.99]">
+                    <Upload size={18} className="text-slate-500" />
+                    <span className="font-bold text-xs uppercase tracking-wider">Restaurar Backup</span>
+                  </button>
+                  <input type="file" ref={fileInputRef} onChange={handleFileChange} accept=".json" className="hidden" />
+                </div>
+                <p className="text-xs text-slate-500">O backup guarda produtos e vendas num arquivo só, para restaurar o sistema como estava. Restaurar pede a senha administrativa e substitui os produtos e vendas atuais.</p>
               </div>
             </div>
 
