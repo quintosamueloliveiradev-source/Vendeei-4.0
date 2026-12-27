@@ -23,7 +23,26 @@ npm run dev
 ```
 
 Scripts: `npm run dev` (desenvolvimento), `npm run lint` (TypeScript),
-`npm run build` (build de produção), `npm start` (servidor do build).
+`npm test` (testes automáticos), `npm run build` (build de produção),
+`npm start` (servidor do build).
+
+## Testes
+
+```bash
+npm test
+```
+
+Roda a suíte em `tests/` com o runner nativo do Node (`node:test` via
+`tsx`, sem framework extra): lógica pura das libs (importação/exportação
+CSV, WhatsApp, avisos, assinatura, telemetria), fluxos críticos extraídos
+para módulos testáveis (totais de venda/pedido, decisões do webhook Asaas,
+hash da senha administrativa) e um teste de fumaça que compila a API como
+ESM — o formato da função serverless da Vercel — e confere `/api/health`
+(import relativo em `api/` exige extensão `.js`; sem ela a API cai em
+produção mesmo com lint/build verdes).
+
+O CI (`.github/workflows/ci.yml`) roda lint, testes e build em todo PR e
+push na `main`. Não usa segredos nem faz deploy.
 
 ## Variáveis de ambiente
 

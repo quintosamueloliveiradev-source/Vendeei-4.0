@@ -1,8 +1,13 @@
 import express from 'express';
-import { timingSafeEqual, randomBytes, scrypt } from 'crypto';
-import { promisify } from 'util';
 import { createClient } from '@supabase/supabase-js';
 import { validateTelemetryPayload, toTelemetryRow, type FunnelEventName } from '../lib/telemetry.js';
+import {
+  SUBSCRIPTION_PRICE_BRL,
+  evaluateVerifiedAsaasPayment,
+  evaluateWebhookToken,
+} from '../lib/asaasWebhook.js';
+import { hashAdminPassword, verifyAdminPasswordHash } from '../lib/adminPassword.js';
+import { calculateCatalogOrderTotals, normalizeCatalogCart } from '../lib/saleTotals.js';
 
 const app = express();
 app.use(express.json());
@@ -62,15 +67,6 @@ async function requireAuth(req: express.Request, res: express.Response, next: ex
   }
 }
 
-function safeEqual(a: string, b: string): boolean {
-  const ba = Buffer.from(a);
-  const bb = Buffer.from(b);
-  return ba.length === bb.length && timingSafeEqual(ba, bb);
-}
-
-
-const scryptAsync = promisify(scrypt);
-
 // ---------------------------------------------------------------------------
 // Rate limiting (janela fixa, em memória).
 // ATENÇÃO: em ambiente serverless cada instância tem seu próprio contador,
@@ -117,24 +113,6 @@ function rateLimit(options: { max: number; windowMs?: number; scope: string; per
 // Formato gravado em profiles.admin_password_hash: scrypt$<salt hex>$<hash hex>
 // O hash nunca é devolvido para o navegador.
 // ---------------------------------------------------------------------------
-async function hashAdminPassword(password: string): Promise<string> {
-  const salt = randomBytes(16).toString('hex');
-  const derived = (await scryptAsync(password, salt, 64)) as Buffer;
-  return `scrypt$${salt}$${derived.toString('hex')}`;
-}
-
-async function verifyAdminPasswordHash(password: string, stored: string): Promise<boolean> {
-  const parts = String(stored || '').split('$');
-  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
-  try {
-    const derived = (await scryptAsync(password, parts[1], 64)) as Buffer;
-    const expected = Buffer.from(parts[2], 'hex');
-    return expected.length === derived.length && timingSafeEqual(derived, expected);
-  } catch {
-    return false;
-  }
-}
-
 async function getAdminPasswordHash(userId: string): Promise<string | null> {
   const { data, error } = await supabaseClient!
     .from('profiles')
@@ -167,14 +145,18 @@ async function insertTelemetry(
   name: string,
   userId: string | null,
   extra?: { props?: Record<string, string | number | boolean>; route?: string },
-): Promise<void> {
+): Promise<boolean> {
   try {
-    if (!supabaseClient) return;
+    if (!supabaseClient) return false;
     const payload = validateTelemetryPayload({ kind, name, ...extra });
-    if (!payload) return;
-    await supabaseClient.from('telemetry_events').insert([toTelemetryRow(payload, userId)]);
+    if (!payload) return false;
+    const { error } = await supabaseClient
+      .from('telemetry_events')
+      .insert([toTelemetryRow(payload, userId)]);
+    return !error;
   } catch {
     // Silêncio proposital: telemetria não pode derrubar fluxo nenhum.
+    return false;
   }
 }
 
@@ -324,7 +306,7 @@ app.post('/api/asaas/create-pix', requireAuth, rateLimit({ scope: 'create-pix', 
       body: JSON.stringify({
         customer: customerId,
         billingType: 'PIX',
-        value: 14.90,
+        value: SUBSCRIPTION_PRICE_BRL,
         dueDate,
         description: 'Assinatura Vendeei Mensal - ' + email,
         externalReference: userId
@@ -551,20 +533,11 @@ app.post('/api/catalog/order', rateLimit({ scope: 'catalog-order', max: 10 }), a
     }
 
     // Normaliza o carrinho: só id + quantidade inteira válida, somando duplicados
-    const qtyById = new Map<string, number>();
-    for (const item of cart) {
-      const id = typeof item?.id === 'string' ? item.id : '';
-      const quantity = Number(item?.quantity);
-      if (!id || !Number.isInteger(quantity) || quantity < 1 || quantity > 100) {
-        return res.status(400).json({ success: false, message: 'Item do carrinho inválido.' });
-      }
-      qtyById.set(id, (qtyById.get(id) || 0) + quantity);
+    const normalizedCart = normalizeCatalogCart(cart);
+    if (normalizedCart.ok === false) {
+      return res.status(400).json({ success: false, message: normalizedCart.message });
     }
-    for (const quantity of qtyById.values()) {
-      if (quantity > 100) {
-        return res.status(400).json({ success: false, message: 'Quantidade por produto acima do limite.' });
-      }
-    }
+    const qtyById = normalizedCart.quantities;
 
     // Configurações reais da loja (aberto/fechado e regra do Pix) vêm do banco
     const { data: settingsRow } = await supabaseClient
@@ -622,23 +595,13 @@ app.post('/api/catalog/order', rateLimit({ scope: 'catalog-order', max: 10 }), a
       };
     });
 
-    // Calcular totais a partir do banco. Os centavos aleatórios do Pix são
-    // limitados a R$ 0,20 (faixa que a vitrine gera) e a regra é a da loja.
-    const total = lines.reduce((sum, p) => sum + p.price * p.quantity, 0);
-    let finalTotalWithCents = total;
-    if (paymentMethod === 'pix') {
-      const cents = Math.min(0.20, Math.max(0, Number(randomCents) || 0));
-      if (pixRule === 'pix_identified') {
-        finalTotalWithCents = total + cents;
-      } else if (pixRule === 'pix_promotional') {
-        finalTotalWithCents = Math.max(0, total - cents);
-      }
-    }
-    finalTotalWithCents = Number(finalTotalWithCents.toFixed(2));
-
-    const costTotal = lines.reduce((sum, item) => sum + item.costPrice * item.quantity, 0);
-    const profitValue = Number((finalTotalWithCents - costTotal).toFixed(2));
-    const profit = isNaN(profitValue) ? 0 : profitValue;
+    // Calcular totais a partir do banco (lib/saleTotals.ts). Os centavos
+    // aleatórios do Pix são limitados a R$ 0,20 e a regra é a da loja.
+    const {
+      subtotal: total,
+      total: finalTotalWithCents,
+      profit,
+    } = calculateCatalogOrderTotals(lines, paymentMethod, pixRule, randomCents);
 
     // Define expiração (30 minutos a partir de agora)
     const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
@@ -1117,17 +1080,22 @@ app.post('/api/catalog/customer-lookup', rateLimit({ scope: 'customer-lookup', m
 // no corpo da requisição.
 app.post('/api/asaas/webhook', async (req, res) => {
   try {
-    const webhookToken = process.env.ASAAS_WEBHOOK_TOKEN;
-    if (webhookToken) {
-      const received = String(req.headers['asaas-access-token'] || '');
-      if (!safeEqual(received, webhookToken)) {
+    // Decisões puras (token, status, valor, idempotência) em
+    // lib/asaasWebhook.ts; aqui só buscamos na fonte e gravamos.
+    const tokenDecision = evaluateWebhookToken({
+      received: String(req.headers['asaas-access-token'] || ''),
+      configured: process.env.ASAAS_WEBHOOK_TOKEN,
+      nodeEnv: process.env.NODE_ENV,
+    });
+    if (tokenDecision.ok === false) {
+      if (tokenDecision.reason === 'invalid-token') {
         console.warn('Webhook do Asaas rejeitado: token inválido.');
-        return res.status(401).json({ success: false, error: 'Token do webhook inválido.' });
+      } else {
+        console.error('ASAAS_WEBHOOK_TOKEN não configurado em produção. Webhook rejeitado.');
       }
-    } else if (process.env.NODE_ENV === 'production') {
-      console.error('ASAAS_WEBHOOK_TOKEN não configurado em produção. Webhook rejeitado.');
-      return res.status(500).json({ success: false, error: 'Webhook não configurado no servidor.' });
-    } else {
+      return res.status(tokenDecision.status).json({ success: false, error: tokenDecision.error });
+    }
+    if (!process.env.ASAAS_WEBHOOK_TOKEN) {
       console.warn('AVISO: ASAAS_WEBHOOK_TOKEN não configurado; aceitando webhook sem token apenas fora de produção.');
     }
 
@@ -1151,39 +1119,58 @@ app.post('/api/asaas/webhook', async (req, res) => {
         return res.status(500).json({ success: false, error: 'Banco não configurado no servidor.' });
       }
 
-      // Confirma na fonte: status real e dono real do pagamento
+      // Confirma na fonte: status, valor e dono reais do pagamento
       const verified = await fetchAsaasPayment(String(paymentData.id), apiKey);
-      if (verified.status !== 'CONFIRMED' && verified.status !== 'RECEIVED') {
-        console.warn(`Webhook ignorado: pagamento ${paymentData.id} está ${verified.status}, não confirmado.`);
-        return res.status(200).json({ received: true, ignored: true });
-      }
-      const userId = verified.externalReference;
-      if (!userId) {
-        console.warn('externalReference (userId) não encontrado no pagamento verificado.');
-        return res.status(200).json({ received: true, ignored: true });
+
+      // Idempotência: se este pagamento já ativou uma assinatura antes
+      // (retry do Asaas), não estende de novo. O registro é o evento
+      // subscription_paid da telemetria com o payment_id; se a consulta
+      // falhar, segue o fluxo (ativar é melhor que travar pagante).
+      let alreadyProcessed = false;
+      try {
+        const { data: prior } = await supabaseClient
+          .from('telemetry_events')
+          .select('id')
+          .eq('name', 'subscription_paid')
+          .eq('props->>payment_id', String(paymentData.id))
+          .limit(1);
+        alreadyProcessed = !!prior && prior.length > 0;
+      } catch {
+        alreadyProcessed = false;
       }
 
-      const expiryDate = new Date();
-      expiryDate.setDate(expiryDate.getDate() + 30);
-      const ISOExpiry = expiryDate.toISOString();
+      const decision = evaluateVerifiedAsaasPayment({
+        eventType: event.event,
+        payment: verified,
+        alreadyProcessed,
+      });
+      if (decision.action === 'error') {
+        return res.status(decision.status).json({ success: false, error: decision.error });
+      }
+      if (decision.action === 'ignore') {
+        console.warn(`Webhook ignorado (${decision.reason}): pagamento ${paymentData.id}.`);
+        return res.status(200).json({ received: true, ignored: true });
+      }
 
       const { error } = await supabaseClient
         .from('profiles')
         .update({
           subscription_status: 'active',
-          subscription_expiry: ISOExpiry,
-          expires_at: ISOExpiry
+          subscription_expiry: decision.expiryIso,
+          expires_at: decision.expiryIso
         })
-        .eq('id', userId);
+        .eq('id', decision.userId);
 
       if (error) {
-        console.error(`Erro ao atualizar perfil do usuário ${userId} por webhook:`, error);
+        console.error(`Erro ao atualizar perfil do usuário ${decision.userId} por webhook:`, error);
         throw error;
       }
 
-      console.log(`Sucesso na ativação do usuário: ${userId}.`);
-      // Fonte confiável do funil: pagamento confirmado no Asaas.
-      trackServerEvent('subscription_paid', userId);
+      console.log(`Sucesso na ativação do usuário: ${decision.userId}.`);
+      // Fonte confiável do funil + registro de idempotência do pagamento.
+      await insertTelemetry('event', 'subscription_paid', decision.userId, {
+        props: { payment_id: decision.paymentId },
+      });
     }
     return res.status(200).json({ received: true });
   } catch (error: any) {
