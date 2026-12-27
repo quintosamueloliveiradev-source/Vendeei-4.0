@@ -9,6 +9,7 @@ import { Clientes } from './components/Clientes';
 import { Settings } from './components/Settings';
 import { AdminPanel } from './components/AdminPanel';
 import { Login } from './components/Login';
+import { Landing } from './components/Landing';
 import { SubscriptionGate } from './components/SubscriptionGate';
 import { Catalog } from './components/Catalog';
 import { CatalogSettings } from './components/CatalogSettings';
@@ -84,6 +85,8 @@ const MainContent: React.FC = () => {
     return (saved as ViewState) || 'dashboard';
   });
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
+  // Visitante não logado vê a landing; CTA abre login/cadastro.
+  const [authMode, setAuthMode] = useState<'login' | 'signup' | null>(null);
 
   useEffect(() => {
     sessionStorage.setItem('pos_current_view', currentView);
@@ -124,7 +127,22 @@ const MainContent: React.FC = () => {
     );
   }
 
-  if (!user) return <Login />;
+  if (!user) {
+    if (authMode) {
+      return (
+        <Login
+          initialSignUp={authMode === 'signup'}
+          onBack={() => setAuthMode(null)}
+        />
+      );
+    }
+    return (
+      <Landing
+        onSignUp={() => setAuthMode('signup')}
+        onLogin={() => setAuthMode('login')}
+      />
+    );
+  }
   
   if (!checkSubscription()) return <SubscriptionGate />;
 
